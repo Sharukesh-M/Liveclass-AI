@@ -1,0 +1,65 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap');
+@import 'katex/dist/katex.min.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --brand-lavender-blush: #FFF0F5;
+  --brand-tea-rose: #F4C2C2;
+  --brand-rose-gold: #B76E79;
+  --brand-radical-red: #FF355E;
+  --brand-french-beige: #C8AD7F;
+  --surface-white: #FFFFFF;
+  --surface-warm: #FDFBFC;
+  --ink-primary: #1E232F;
+  --ink-secondary: #525866;
+  --ink-muted: #7E8494;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--ink-primary);
+  background-color: var(--surface-warm);
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: 'Manrope', 'Inter', system-ui, sans-serif;
+}
+
+/* Subtle custom scrollbars matching the warm palette */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(183, 110, 121, 0.25);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(183, 110, 121, 0.45);
+}
+
+/* KaTeX projector readability */
+.katex-display {
+  margin: 0.75rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}

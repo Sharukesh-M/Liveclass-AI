@@ -1,0 +1,17 @@
+{
+  "name": "liveclass-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "LIVECLASS AI - Intelligent, Real-Time, Syllabus-Aware Smart Classroom Desktop Application",
+  "scripts": {
+    "install:desktop": "npm --prefix desktop install",
+    "dev:backend": "backend/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8765 --reload",
+    "dev:desktop": "npm --prefix desktop run dev",
+    "dev": "node scripts/dev-runner.mjs",
+    "build:desktop": "npm --prefix desktop run build",
+    "package:win": "npm --prefix desktop run package:win",
+    "test:backend": "backend/.venv/bin/pytest backend/tests -v",
+    "test:desktop": "npm --prefix desktop test",
+    "test": "npm run test:backend && npm run test:desktop"
+  }
+}

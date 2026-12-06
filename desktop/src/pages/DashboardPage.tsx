@@ -1,0 +1,315 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BarChart3,
+  BookOpen,
+  Clock,
+  Cpu,
+  Database,
+  FilePlus2,
+  FileText,
+  Mic,
+  Plus,
+  Radio,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
+import {
+  DocumentCard,
+  EmptyState,
+  ErrorState,
+  LectureCard,
+  LoadingState,
+  PrimaryButton,
+  SecondaryButton,
+  StatCard,
+  StatusBadge,
+  SubjectCard,
+} from '@/components/ui/DesignSystem';
+import { api, getApiBaseUrl } from '@/services/api';
+import type { DashboardSummary, PageId } from '@/types/liveclass';
+
+interface DashboardPageProps {
+  onNavigate: (page: PageId) => void;
+  onOpenLecture: (sessionId: string) => void;
+  onOpenSubject: (subjectId: string) => void;
+  teacherName: string;
+}
+
+export const DashboardPage: React.FC<DashboardPageProps> = ({
+  onNavigate,
+  onOpenLecture,
+  onOpenSubject,
+  teacherName,
+}) => {
+  const [data, setData] = useState<DashboardSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const load = async (attempt = 0) => {
+    if (attempt === 0) setLoading(true);
+    setError('');
+    try {
+      const res = await api.dashboard();
+      setData(res);
+      setLoading(false);
+    } catch (err) {
+      if (attempt < 5) {
+        setTimeout(() => load(attempt + 1), 1500);
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Unable to reach LIVECLASS AI backend.');
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load(0);
+  }, []);
+
+  const hour = new Date().getHours();
+  const greeting =
+    hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
+
+  if (loading) return <LoadingState label="Loading classroom workspace..." />;
+  if (error || !data) return <ErrorState message={error || 'Dashboard unavailable'} onRetry={() => load(0)} />;
+
+  return (
+    <div className="space-y-6">
+      {/* Hero Welcome Banner */}
+      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-brand-teaRose/70 bg-gradient-to-r from-brand-blush via-white to-brand-blush/50 p-6 shadow-card sm:flex-row sm:items-center">
+        <div>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-brand-beige/60 bg-white px-3 py-0.5 text-xs font-semibold text-brand-roseGold">
+            <Sparkles className="h-3.5 w-3.5 text-brand-beige" />
+            Syllabus-Aware Classroom Intelligence
+          </span>
+          <h2 className="mt-2 font-display text-2xl font-bold text-ink-primary">
+            {greeting}, {teacherName || 'Teacher'}
+          </h2>
+          <p className="mt-0.5 text-sm text-ink-secondary">
+            Your intelligent classroom workspace.
+          </p>
+        </div>
+
+        <PrimaryButton
+          accent="red"
+          onClick={() => onNavigate('new-lecture')}
+          className="px-5 py-3 text-sm shrink-0"
+        >
+          <Plus className="h-4 w-4" />
+          Start New Lecture
+        </PrimaryButton>
+      </div>
+
+      {/* KPI Stat Cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          label="Total Lectures"
+          value={data.stats.total_lectures}
+          sublabel="Recorded & draft sessions"
+          icon={<Radio className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Subjects"
+          value={data.stats.total_subjects}
+          sublabel="Active curriculum courses"
+          icon={<BookOpen className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Generated Notes"
+          value={data.stats.generated_notes}
+          sublabel="Structured concept blocks"
+          icon={<FileText className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Hours Processed"
+          value={`${data.stats.hours_processed}h`}
+          sublabel="Verified lecture duration"
+          icon={<Clock className="h-5 w-5" />}
+        />
+      </div>
+
+      {/* Main 2-Column Workspace */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        {/* Left 8 Cols: Recent Lectures + My Subjects */}
+        <div className="space-y-6 xl:col-span-8">
+          <section className="rounded-2xl border border-brand-teaRose/60 bg-white p-5 shadow-card">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-ink-primary">Recent Lectures</h3>
+              <SecondaryButton
+                onClick={() => onNavigate('lecture-history')}
+                className="px-3 py-1.5 text-xs"
+              >
+                View All
+              </SecondaryButton>
+            </div>
+            {data.recent_lectures.length === 0 ? (
+              <EmptyState
+                icon={<Radio className="h-5 w-5" />}
+                title="No lectures yet"
+                description="Configure your first lecture session to capture voice, retrieve textbook context, and project structured notes."
+                action={
+                  <PrimaryButton accent="red" onClick={() => onNavigate('new-lecture')}>
+                    + Start New Lecture
+                  </PrimaryButton>
+                }
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {data.recent_lectures.map((lec) => (
+                  <LectureCard
+                    key={lec.id}
+                    title={lec.title}
+                    subjectLabel={lec.subject_code ? `${lec.subject_code} · ${lec.subject_name}` : lec.subject_name}
+                    teacherName={lec.teacher_name}
+                    date={lec.lecture_date}
+                    durationSec={lec.actual_duration_sec}
+                    status={lec.status}
+                    onOpen={() => onOpenLecture(lec.id)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-2xl border border-brand-teaRose/60 bg-white p-5 shadow-card">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-ink-primary">My Subjects</h3>
+              <SecondaryButton
+                onClick={() => onNavigate('subjects')}
+                className="px-3 py-1.5 text-xs"
+              >
+                Manage Subjects
+              </SecondaryButton>
+            </div>
+            {data.subjects.length === 0 ? (
+              <EmptyState
+                icon={<BookOpen className="h-5 w-5" />}
+                title="No subjects configured"
+                description="Create a subject and upload its syllabus and textbooks to ground AI lecture notes in verified pages."
+                action={
+                  <SecondaryButton onClick={() => onNavigate('subjects')}>
+                    Create Subject
+                  </SecondaryButton>
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {data.subjects.map((sub) => (
+                  <SubjectCard
+                    key={sub.id}
+                    name={sub.name}
+                    code={sub.code}
+                    department={sub.department}
+                    unitCount={sub.unit_count}
+                    docCount={sub.document_count}
+                    progressPct={sub.syllabus_progress_pct}
+                    onClick={() => onOpenSubject(sub.id)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right 4 Cols: Quick Actions, System Status, Recent Documents */}
+        <div className="space-y-6 xl:col-span-4">
+          <section className="rounded-2xl border border-brand-teaRose/60 bg-white p-5 shadow-card">
+            <h3 className="font-display text-base font-bold text-ink-primary mb-3">Quick Actions</h3>
+            <div className="grid grid-cols-2 gap-2.5">
+              <SecondaryButton onClick={() => onNavigate('subjects')} className="justify-start text-xs">
+                <FilePlus2 className="h-4 w-4 text-brand-roseGold" />
+                Create Subject
+              </SecondaryButton>
+              <SecondaryButton onClick={() => onNavigate('documents-library')} className="justify-start text-xs">
+                <Upload className="h-4 w-4 text-brand-roseGold" />
+                Upload Textbook
+              </SecondaryButton>
+              <SecondaryButton onClick={() => onNavigate('new-lecture')} className="justify-start text-xs">
+                <Radio className="h-4 w-4 text-brand-radicalRed" />
+                Start Lecture
+              </SecondaryButton>
+              <SecondaryButton onClick={() => onNavigate('reports')} className="justify-start text-xs">
+                <BarChart3 className="h-4 w-4 text-brand-roseGold" />
+                View Reports
+              </SecondaryButton>
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-brand-teaRose/60 bg-white p-5 shadow-card">
+            <h3 className="font-display text-base font-bold text-ink-primary mb-3">System Status</h3>
+            <div className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-2 text-ink-secondary">
+                  <Database className="h-3.5 w-3.5 text-brand-roseGold" />
+                  Backend &amp; DB ({data.system_status.database.engine})
+                </span>
+                <StatusBadge status={data.system_status.backend} />
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-2 text-ink-secondary">
+                  <Mic className="h-3.5 w-3.5 text-brand-roseGold" />
+                  Speech Recognition
+                </span>
+                <StatusBadge
+                  status={data.system_status.stt.installed ? 'connected' : 'model_pending'}
+                  variant={data.system_status.stt.installed ? 'success' : 'warning'}
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-2 text-ink-secondary">
+                  <Cpu className="h-3.5 w-3.5 text-brand-roseGold" />
+                  LLM ({data.system_status.ai_provider.active})
+                </span>
+                <StatusBadge
+                  status={data.system_status.ai_provider.status || 'untested'}
+                  variant={data.system_status.ai_provider.status === 'connected' ? 'success' : 'neutral'}
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-2 text-ink-secondary">
+                  <BookOpen className="h-3.5 w-3.5 text-brand-roseGold" />
+                  Hybrid RAG ({data.system_status.rag.vector_store})
+                </span>
+                <StatusBadge status="connected" />
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-brand-teaRose/60 bg-white p-5 shadow-card">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-ink-primary">Recent Documents</h3>
+              <button
+                type="button"
+                onClick={() => onNavigate('generated-documents')}
+                className="text-xs font-medium text-brand-roseGold hover:underline"
+              >
+                All PDFs
+              </button>
+            </div>
+            {data.recent_documents.length === 0 ? (
+              <p className="text-xs text-ink-muted py-4 text-center">
+                No generated lecture PDFs yet. Complete a lecture to auto-generate academic notes.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {data.recent_documents.map((doc) => (
+                  <DocumentCard
+                    key={doc.id}
+                    title={doc.title}
+                    subtitle="Academic Notes PDF"
+                    pageCount={doc.page_count}
+                    date={doc.created_at}
+                    onPreview={() => onNavigate('generated-documents')}
+                    onDownload={() =>
+                      window.open(`${getApiBaseUrl()}/api/documents/pdfs/${doc.id}/file`, '_blank')
+                    }
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+};

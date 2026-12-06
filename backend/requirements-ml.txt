@@ -1,0 +1,11 @@
+# Optional Heavy ML / Audio / Vector / OCR Extensions
+# Install when hardware, disk space, and Python wheel support are available.
+chromadb>=0.5.20
+sentence-transformers>=3.3.0
+faster-whisper>=1.1.0
+opencv-python-headless>=4.10.0
+paddleocr>=2.9.0
+silero-vad>=5.1.2
+speechbrain>=1.0.0
+pyannote.audio>=3.3.0
+graphviz>=0.20.3

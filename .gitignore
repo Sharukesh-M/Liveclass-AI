@@ -1,0 +1,48 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+storage/security/
+
+# Python
+backend/.venv/
+**/__pycache__/
+**/*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+
+# Node / Electron
+node_modules/
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+*.tsbuildinfo
+
+# Local Runtime Data & Storage
+storage/textbooks/*
+!storage/textbooks/.gitkeep
+storage/sessions/*
+!storage/sessions/.gitkeep
+storage/generated_pdfs/*
+!storage/generated_pdfs/.gitkeep
+storage/reports/*
+!storage/reports/.gitkeep
+storage/models/*
+!storage/models/.gitkeep
+storage/backups/*
+!storage/backups/.gitkeep
+storage/chroma/
+storage/voice_profiles/
+storage/*.db
+storage/*.db*
+storage/*.sqlite*
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
