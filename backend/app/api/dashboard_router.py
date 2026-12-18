@@ -5,9 +5,12 @@ from sqlalchemy.orm import Session
 
 from app.database.models import (
     AIProviderConfiguration,
+    ConceptNode,
+    ExamQuestion,
     GeneratedContent,
     LectureSession,
     PDFDocument,
+    QuestionPaper,
     Subject,
 )
 from app.database.session import check_db_health, get_db
@@ -47,10 +50,23 @@ def get_dashboard_summary(db: Session = Depends(get_db)):
     ]
 
     subject_cards = []
+    all_concepts = db.query(ConceptNode).all()
+    concepts_by_subj: dict[str, list[ConceptNode]] = {}
+    for cn in all_concepts:
+        concepts_by_subj.setdefault(cn.subject_id, []).append(cn)
+
     for s in subjects[:6]:
-        topics = [t for u in s.units for t in u.topics]
-        total_t = len(topics)
-        covered_t = sum(1.0 if t.coverage_status == "covered" else 0.5 if t.coverage_status == "partially_covered" else 0.0 for t in topics)
+        s_concepts = concepts_by_subj.get(s.id, [])
+        if s_concepts:
+            total_t = len(s_concepts)
+            covered_t = sum(
+                1.0 if c.coverage_state == "covered" else 0.5 if c.coverage_state == "partial" else 0.0
+                for c in s_concepts
+            )
+        else:
+            topics = [t for u in s.units for t in u.topics]
+            total_t = len(topics)
+            covered_t = sum(1.0 if t.coverage_status == "covered" else 0.5 if t.coverage_status == "partially_covered" else 0.0 for t in topics)
         subject_cards.append(
             {
                 "id": s.id,
@@ -59,9 +75,33 @@ def get_dashboard_summary(db: Session = Depends(get_db)):
                 "department": s.department,
                 "unit_count": len(s.units),
                 "document_count": len(s.documents),
+                "concept_count": len(s_concepts),
                 "syllabus_progress_pct": round((covered_t / total_t) * 100, 1) if total_t else 0.0,
             }
         )
+
+    concept_overview = {
+        "total": len(all_concepts),
+        "covered": sum(1 for c in all_concepts if c.coverage_state == "covered"),
+        "partial": sum(1 for c in all_concepts if c.coverage_state == "partial"),
+        "pending": sum(1 for c in all_concepts if c.coverage_state == "pending"),
+        "pending_list": [
+            {"id": c.id, "title": c.title, "subject_id": c.subject_id, "textbook_page": c.textbook_page}
+            for c in all_concepts
+            if c.coverage_state == "pending"
+        ][:6],
+        "partial_list": [
+            {"id": c.id, "title": c.title, "subject_id": c.subject_id, "textbook_page": c.textbook_page}
+            for c in all_concepts
+            if c.coverage_state == "partial"
+        ][:6],
+    }
+
+    question_bank_overview = {
+        "papers_count": db.query(QuestionPaper).count(),
+        "previous_year_count": db.query(ExamQuestion).filter(ExamQuestion.question_origin == "previous_year").count(),
+        "ai_practice_count": db.query(ExamQuestion).filter(ExamQuestion.question_origin == "ai_practice").count(),
+    }
 
     recent_documents = [
         {
@@ -84,6 +124,8 @@ def get_dashboard_summary(db: Session = Depends(get_db)):
         "recent_lectures": recent_lectures,
         "subjects": subject_cards,
         "recent_documents": recent_documents,
+        "concept_overview": concept_overview,
+        "question_bank_overview": question_bank_overview,
         "system_status": {
             "backend": "connected",
             "database": check_db_health(),

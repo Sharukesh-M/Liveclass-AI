@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     app_env: str = Field(default="development")
     app_host: str = Field(default="127.0.0.1")
     app_port: int = Field(default=8765)
+    wireless_mic_gateway_enabled: bool = Field(default=True)
+    wireless_mic_port: int = Field(default=8766)
     log_level: str = Field(default="INFO")
 
     storage_dir: Path = Field(default=DEFAULT_STORAGE_DIR)
@@ -36,7 +38,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = Field(default="")
     gemini_default_model: str = Field(default="gemini-3.5-flash-lite")
     groq_api_key: str = Field(default="")
-    groq_default_model: str = Field(default="llama-3.3-70b-versatile")
+    groq_default_model: str = Field(default="openai/gpt-oss-120b")
 
     # Speech-to-Text
     whisper_model_size: str = Field(default="base")

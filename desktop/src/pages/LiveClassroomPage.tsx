@@ -3,8 +3,13 @@ import {
   AlertTriangle,
   Check,
   Cpu,
+  Download,
   Edit3,
   FileText,
+  GitBranch,
+  HelpCircle,
+  Image as ImageIcon,
+  Laptop,
   Lock,
   Mic,
   MicOff,
@@ -12,11 +17,17 @@ import {
   Pause,
   Play,
   Send,
+  ShieldAlert,
+  ShieldCheck,
+  Smartphone,
   Sparkles,
   Square,
   Trash2,
   Unlock,
+  Wifi,
+  X,
 } from 'lucide-react';
+import { WirelessMicPairingPanel } from '@/components/audio/WirelessMicPairingPanel';
 import {
   AudioVisualizer,
   ConfirmationDialog,
@@ -28,17 +39,28 @@ import {
   StatusBadge,
 } from '@/components/ui/DesignSystem';
 import { useToast } from '@/components/ui/ToastContext';
+import { ConceptGraphPanel } from '@/components/visuals/ConceptGraphPanel';
 import { svgMarkupToPngDataUrl } from '@/components/visuals/DiagramRenderer';
 import { useLectureSocket } from '@/hooks/useLectureSocket';
 import { useWavRecorder } from '@/hooks/useWavRecorder';
+import { useWirelessMicHost } from '@/hooks/useWirelessMicHost';
 import { IDLEBoardComposer } from '@/layouts/idle/IDLEBoardComposer';
-import type { LayoutTemplateKind } from '@/layouts/idle/engine';
+import type { BoardPage, LayoutTemplateKind } from '@/layouts/idle/engine';
 import { api, getApiBaseUrl } from '@/services/api';
+import {
+  collectDiagramPngsForDocument,
+  downloadBlobFile,
+  renderBoardToPng,
+} from '@/utils/visualizationExport';
 import type {
+  AudioSourceMode,
   CanonicalLectureDocument,
   CanonicalSection,
+  ConceptAlignmentEvidenceItem,
   LectureSummary,
+  SubjectConceptGraph,
   TranscriptSegmentItem,
+  WirelessMicPairingState,
 } from '@/types/liveclass';
 
 interface LiveClassroomPageProps {
@@ -54,6 +76,56 @@ interface PipelineStage {
   detail: string;
 }
 
+type VoiceVerificationState =
+  | 'teacher_detected'
+  | 'verifying_speaker'
+  | 'registered_teacher_verified'
+  | 'unregistered_voice_ignored'
+  | 'no_teacher_speech'
+  | 'verification_unavailable'
+  | 'manual_fallback_active';
+
+const VOICE_STATUS_META: Record<
+  VoiceVerificationState,
+  { label: string; cls: string; badgeVariant: 'success' | 'warning' | 'brand' | 'neutral' }
+> = {
+  teacher_detected: {
+    label: 'Teacher detected',
+    cls: 'border-brand-roseGold/50 bg-brand-blush text-brand-roseGold',
+    badgeVariant: 'brand',
+  },
+  verifying_speaker: {
+    label: 'Verifying speaker',
+    cls: 'border-brand-teaRose bg-brand-blush/60 text-ink-secondary',
+    badgeVariant: 'brand',
+  },
+  registered_teacher_verified: {
+    label: 'Registered teacher verified',
+    cls: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+    badgeVariant: 'success',
+  },
+  unregistered_voice_ignored: {
+    label: 'Unregistered voice ignored',
+    cls: 'border-amber-300 bg-amber-50 text-amber-900',
+    badgeVariant: 'warning',
+  },
+  no_teacher_speech: {
+    label: 'No teacher speech detected',
+    cls: 'border-brand-teaRose/70 bg-white text-ink-muted',
+    badgeVariant: 'neutral',
+  },
+  verification_unavailable: {
+    label: 'Voice verification unavailable',
+    cls: 'border-rose-200 bg-rose-50 text-brand-radicalRed',
+    badgeVariant: 'warning',
+  },
+  manual_fallback_active: {
+    label: 'Manual all-speaker fallback active',
+    cls: 'border-amber-300 bg-amber-50 text-amber-900',
+    badgeVariant: 'warning',
+  },
+};
+
 export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   sessionId,
   onSessionCompleted,
@@ -61,19 +133,38 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
 }) => {
   const { notify } = useToast();
   const recorder = useWavRecorder();
+  const wirelessHost = useWirelessMicHost();
 
   const [loading, setLoading] = useState(false);
+  const [wirelessModalOpen, setWirelessModalOpen] = useState(false);
   const [session, setSession] = useState<LectureSummary | null>(null);
   const [canonical, setCanonical] = useState<CanonicalLectureDocument | null>(null);
   const [transcripts, setTranscripts] = useState<TranscriptSegmentItem[]>([]);
+  const [alignments, setAlignments] = useState<ConceptAlignmentEvidenceItem[]>([]);
+  const [activeConceptId, setActiveConceptId] = useState<string | null>(null);
+  const [centerTab, setCenterTab] = useState<'visuals' | 'graph'>('visuals');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [projectorOpen, setProjectorOpen] = useState(false);
   const [manualOverrides, setManualOverrides] = useState<Record<string, LayoutTemplateKind>>({});
+  const [boards, setBoards] = useState<BoardPage[]>([]);
+  const [activeBoardIndex, setActiveBoardIndex] = useState(0);
+
+  // Live Teacher Voice Verification state
+  const [voiceStatus, setVoiceStatus] = useState<VoiceVerificationState>('no_teacher_speech');
+  const [voiceStatusDetail, setVoiceStatusDetail] = useState('Waiting for registered teacher voice input');
+  const [ignoredVoicesCount, setIgnoredVoicesCount] = useState(0);
+  const [recalibratingVoice, setRecalibratingVoice] = useState(false);
+
+  // Visualization export modal state
+  const [vizModalOpen, setVizModalOpen] = useState(false);
+  const [exportingVizPdf, setExportingVizPdf] = useState(false);
+  const [exportingBoardIdx, setExportingBoardIdx] = useState<number | null>(null);
 
   // Manual dictation / fallback speech entry
   const [speechInput, setSpeechInput] = useState('');
   const [sendingSpeech, setSendingSpeech] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
 
   // Editing states
@@ -94,6 +185,11 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   ]);
 
   const svgMapRef = useRef<Record<string, string>>({});
+  const activeBoardIndexRef = useRef(activeBoardIndex);
+  activeBoardIndexRef.current = activeBoardIndex;
+  const manualOverridesRef = useRef(manualOverrides);
+  manualOverridesRef.current = manualOverrides;
+
   const onSvgRendered = useCallback((contentId: string, svg: string) => {
     svgMapRef.current[contentId] = svg;
   }, []);
@@ -102,29 +198,71 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
     setStages((prev) => prev.map((s) => (s.key === key ? { ...s, status, detail } : s)));
   };
 
-  const broadcastToProjector = useCallback((doc: CanonicalLectureDocument | null, frozen: boolean) => {
-    if (!doc) return;
-    const payload = { canonical_document: doc, layout_frozen: frozen };
-    try {
-      const ch = new BroadcastChannel('liveclass-projector');
-      ch.postMessage(payload);
-      ch.close();
-    } catch {
-      // ignore if BroadcastChannel unsupported
-    }
-    window.liveclassElectron?.sendProjectorUpdate(payload);
-  }, []);
+  const broadcastToProjector = useCallback(
+    (
+      doc: CanonicalLectureDocument | null,
+      frozen: boolean,
+      boardIndex?: number,
+      overrides?: Record<string, LayoutTemplateKind>,
+    ) => {
+      if (!doc) return;
+      const payload = {
+        canonical_document: doc,
+        layout_frozen: frozen,
+        active_board_index: boardIndex ?? activeBoardIndexRef.current,
+        manual_overrides: overrides ?? manualOverridesRef.current,
+      };
+      try {
+        const ch = new BroadcastChannel('liveclass-projector');
+        ch.postMessage(payload);
+        ch.close();
+      } catch {
+        // ignore if BroadcastChannel unsupported
+      }
+      window.liveclassElectron?.sendProjectorUpdate(payload);
+    },
+    [],
+  );
 
   const loadLecture = useCallback(async () => {
     if (!sessionId) return;
     setLoading(true);
     try {
-      const detail = await api.getLectureDetail(sessionId);
+      const [detail, alignList] = await Promise.all([
+        api.getLectureDetail(sessionId),
+        api.listLectureAlignments(sessionId).catch(() => [] as ConceptAlignmentEvidenceItem[]),
+      ]);
       setSession(detail.session);
       setTranscripts(detail.transcripts);
       setCanonical(detail.canonical_document);
+      setAlignments(alignList);
       setElapsedSec(detail.session.actual_duration_sec || 0);
-      broadcastToProjector(detail.canonical_document, detail.session.layout_frozen);
+      const initBoardIdx = detail.session.active_board_index ?? 0;
+      const initOverrides = (detail.session.manual_layout_overrides || {}) as Record<
+        string,
+        LayoutTemplateKind
+      >;
+      setActiveBoardIndex(initBoardIdx);
+      setManualOverrides(initOverrides);
+      if (detail.session.wireless_pairing_id) {
+        wirelessHost.attachExistingPairing(detail.session.wireless_pairing_id);
+      }
+      if (detail.session.manual_speaker_fallback) {
+        setVoiceStatus('manual_fallback_active');
+        setVoiceStatusDetail('Manual all-speaker fallback enabled by teacher.');
+      } else if (detail.session.teacher_voice_filtering && !detail.session.speaker_profile_id) {
+        setVoiceStatus('verification_unavailable');
+        setVoiceStatusDetail('No enrolled teacher voice profile attached to this lecture.');
+      } else {
+        setVoiceStatus('no_teacher_speech');
+        setVoiceStatusDetail('Ready — listening for enrolled teacher voice.');
+      }
+      broadcastToProjector(
+        detail.canonical_document,
+        detail.session.layout_frozen,
+        initBoardIdx,
+        initOverrides,
+      );
     } catch (err) {
       notify('error', 'Failed to load lecture session', err instanceof Error ? err.message : '');
     } finally {
@@ -147,13 +285,41 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   const { connected: wsConnected } = useLectureSocket(sessionId, (evt) => {
     const p = evt.payload || {};
     if (evt.event_type === 'audio_status') {
+      const vs = p.verification_status as VoiceVerificationState | undefined;
+      if (vs && VOICE_STATUS_META[vs]) {
+        setVoiceStatus(vs);
+      }
       updateStage(
         'audio',
-        p.has_speech ? 'done' : 'idle',
+        p.has_speech ? (vs === 'unregistered_voice_ignored' ? 'warning' : 'done') : 'idle',
         `SNR ${String(p.snr_db ?? 0)}dB · ${String(p.speaker_label ?? 'idle')}`,
       );
+    } else if (evt.event_type === 'speaker_verification_status') {
+      const vs = (p.status as VoiceVerificationState) || 'verifying_speaker';
+      if (VOICE_STATUS_META[vs]) {
+        setVoiceStatus(vs);
+      }
+      if (p.reason) setVoiceStatusDetail(String(p.reason));
+      if (vs === 'unregistered_voice_ignored') {
+        setIgnoredVoicesCount((c) => c + 1);
+        updateStage('audio', 'warning', String(p.reason || 'Unregistered voice ignored'));
+      } else if (vs === 'registered_teacher_verified') {
+        updateStage(
+          'audio',
+          'done',
+          `Verified teacher (${Math.round(Number(p.confidence || 0) * 100)}%)`,
+        );
+      }
+    } else if (evt.event_type === 'teacher_speech_detected') {
+      setVoiceStatus('teacher_detected');
+      setVoiceStatusDetail(
+        `Teacher detected (${Math.round(Number(p.confidence || 0) * 100)}% similarity)`,
+      );
     } else if (evt.event_type === 'speaker_uncertain') {
-      updateStage('audio', 'warning', `Uncertain speaker (${Math.round(Number(p.confidence || 0) * 100)}%)`);
+      const vs = (p.verification_status as VoiceVerificationState) || 'unregistered_voice_ignored';
+      if (VOICE_STATUS_META[vs]) setVoiceStatus(vs);
+      if (p.reason) setVoiceStatusDetail(String(p.reason));
+      updateStage('audio', 'warning', `Uncertain/ignored (${Math.round(Number(p.confidence || 0) * 100)}%)`);
     } else if (evt.event_type === 'transcript_update') {
       updateStage('stt', 'done', 'Transcript updated');
       const incoming = p as unknown as TranscriptSegmentItem;
@@ -178,12 +344,42 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
       updateStage('llm', 'done', `${String(p.provider || '')} · ${String(p.model || '')}`);
     } else if (evt.event_type === 'diagram_ready' || evt.event_type === 'formula_ready') {
       updateStage('viz', 'done', 'Rendered on digital board');
+    } else if (evt.event_type === 'concept_aligned') {
+      const primaryTitle = String(p.primary_concept_title || 'Aligned');
+      const primaryId = (p.primary_concept_id as string) || null;
+      if (primaryId) setActiveConceptId(primaryId);
+      updateStage('topic', 'done', `Concept: ${primaryTitle}`);
+      if (sessionId) {
+        api.listLectureAlignments(sessionId).then(setAlignments).catch(() => {});
+      }
+    } else if (evt.event_type === 'concept_graph_updated') {
+      const g = p.graph as SubjectConceptGraph | undefined;
+      if (g) {
+        setCanonical((prev) => {
+          if (!prev) return prev;
+          const updated = { ...prev, concept_graph: g };
+          broadcastToProjector(updated, Boolean(session?.layout_frozen));
+          return updated;
+        });
+      }
+    } else if (evt.event_type === 'approval_requested') {
+      notify('info', 'Concept Confirmation Requested', 'Medium/low-confidence concept match awaits teacher review.');
     } else if (evt.event_type === 'layout_updated') {
       const doc = p.canonical_document as CanonicalLectureDocument | undefined;
+      const nextBoard =
+        typeof p.active_board_index === 'number' ? p.active_board_index : activeBoardIndex;
+      const nextOverrides =
+        (p.manual_layout_overrides as Record<string, LayoutTemplateKind> | undefined) || manualOverrides;
+      if (typeof p.active_board_index === 'number') setActiveBoardIndex(p.active_board_index);
+      if (p.manual_layout_overrides) setManualOverrides(nextOverrides);
       if (doc) {
         setCanonical(doc);
-        broadcastToProjector(doc, Boolean(p.layout_frozen));
+        broadcastToProjector(doc, Boolean(p.layout_frozen), nextBoard, nextOverrides);
       }
+    } else if (evt.event_type === 'wireless_mic_status') {
+      wirelessHost.setPairing((prev) =>
+        prev ? ({ ...prev, ...(p as Partial<WirelessMicPairingState>) } as WirelessMicPairingState) : prev,
+      );
     } else if (evt.event_type === 'ai_provider_switched') {
       notify('info', 'AI Provider Fallback', String(p.reason || 'Switched provider'));
     } else if (evt.event_type === 'backend_error') {
@@ -192,32 +388,121 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
     }
   });
 
+  const handleIncomingAudioChunk = useCallback(
+    async (chunk: { chunkIndex: number; startSec: number; endSec: number; wavBlob: Blob }) => {
+      if (!session) return;
+      updateStage('audio', 'active', `Processing chunk #${chunk.chunkIndex + 1}...`);
+      try {
+        const res = await api.sendAudioChunk(
+          session.id,
+          chunk.chunkIndex,
+          chunk.startSec,
+          chunk.endSec,
+          chunk.wavBlob,
+        );
+        const vs = res.verification_status as VoiceVerificationState | undefined;
+        if (vs && VOICE_STATUS_META[vs]) {
+          setVoiceStatus(vs);
+        }
+        if (res.ignored) {
+          const spk = (res.speaker as Record<string, unknown> | undefined) || {};
+          const detail = String(spk.reason || 'Background/unregistered voice excluded from transcript.');
+          setVoiceStatusDetail(detail);
+          wirelessHost.pushVerificationToPhone(vs || 'unregistered_voice_ignored', detail);
+        } else if (vs) {
+          wirelessHost.pushVerificationToPhone(vs, VOICE_STATUS_META[vs]?.label || vs);
+        }
+        if (res.stt_available === false) {
+          updateStage('stt', 'warning', String(res.stt_message || 'Faster-Whisper not installed'));
+        }
+      } catch (err) {
+        updateStage('audio', 'warning', err instanceof Error ? err.message : 'Chunk upload failed');
+      }
+    },
+    [session, wirelessHost],
+  );
+
+  // Automatically pipe active WebRTC smartphone audio stream into the exact 10s verification/STT loop
+  // when Wireless Phone Microphone mode is selected (never mixing laptop + phone mics together).
+  useEffect(() => {
+    if (!session || session.audio_source_mode !== 'wireless_phone') return;
+    if (wirelessHost.remoteStream && recorder.startFromStream) {
+      recorder
+        .startFromStream(wirelessHost.remoteStream, handleIncomingAudioChunk, {
+          chunkDurationSec: 10,
+          overlapSec: 2,
+        })
+        .catch(() => {});
+    } else if (!wirelessHost.remoteStream && recorder.recording) {
+      recorder.stop();
+    }
+  }, [session?.audio_source_mode, wirelessHost.remoteStream]);
+
+  const handleSwitchAudioSource = async (mode: AudioSourceMode) => {
+    if (!session) return;
+    // Mutual exclusion: always stop current capture cleanly before changing source
+    if (recorder.recording) {
+      recorder.stop();
+    }
+    try {
+      let pairingId = session.wireless_pairing_id || wirelessHost.pairing?.pairing_id || null;
+      if (mode === 'wireless_phone' && !pairingId) {
+        const created = await wirelessHost.createPairing(session.id, session.title);
+        pairingId = created.pairing_id;
+        setWirelessModalOpen(true);
+      } else if (mode === 'wireless_phone' && pairingId) {
+        await api.bindWirelessPairing(pairingId, {
+          lecture_session_id: session.id,
+          lecture_title: session.title,
+        });
+        setWirelessModalOpen(true);
+      }
+      const res = await api.updateLectureState(session.id, {
+        audio_source_mode: mode,
+        wireless_pairing_id: pairingId,
+      });
+      setSession(res.session);
+      notify(
+        'info',
+        'Audio Source Switched',
+        mode === 'wireless_phone'
+          ? 'Switched to Wireless Phone Microphone (WebRTC).'
+          : mode === 'external'
+            ? 'Switched to External Microphone.'
+            : 'Switched to Laptop Microphone.',
+      );
+    } catch (err) {
+      notify('error', 'Audio Switch Failed', err instanceof Error ? err.message : '');
+    }
+  };
+
   const handleToggleAudioCapture = async () => {
     if (!session) return;
     if (recorder.recording) {
       recorder.stop();
       return;
     }
+    if (session.audio_source_mode === 'wireless_phone') {
+      if (!wirelessHost.remoteStream) {
+        setWirelessModalOpen(true);
+        notify('info', 'Pair Phone Microphone', 'Scan QR on your Android phone and tap Start Microphone.');
+        return;
+      }
+      try {
+        await recorder.startFromStream(wirelessHost.remoteStream, handleIncomingAudioChunk, {
+          chunkDurationSec: 10,
+          overlapSec: 2,
+        });
+        notify('success', 'Phone Audio Capture Active', 'Streaming 10s overlapping windows from Android phone.');
+      } catch (err) {
+        notify('error', 'Phone Audio Unavailable', err instanceof Error ? err.message : '');
+      }
+      return;
+    }
     try {
       await recorder.start(
-        async (chunk) => {
-          updateStage('audio', 'active', `Processing chunk #${chunk.chunkIndex + 1}...`);
-          try {
-            const res = await api.sendAudioChunk(
-              session.id,
-              chunk.chunkIndex,
-              chunk.startSec,
-              chunk.endSec,
-              chunk.wavBlob,
-            );
-            if (res.stt_available === false) {
-              updateStage('stt', 'warning', String(res.stt_message || 'Faster-Whisper not installed'));
-            }
-          } catch (err) {
-            updateStage('audio', 'warning', err instanceof Error ? err.message : 'Chunk upload failed');
-          }
-        },
-        { chunkDurationSec: 10, overlapSec: 2 },
+        handleIncomingAudioChunk,
+        { chunkDurationSec: 10, overlapSec: 2, deviceId: session.audio_device_id },
       );
       notify('success', 'Microphone Capture Active', 'Streaming 10s overlapping audio windows.');
     } catch (err) {
@@ -264,15 +549,91 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
     }
   };
 
+  const handleBoardSwitch = async (nextIdx: number) => {
+    setActiveBoardIndex(nextIdx);
+    broadcastToProjector(canonical, Boolean(session?.layout_frozen), nextIdx, manualOverrides);
+    if (!session) return;
+    try {
+      await api.updateLectureState(session.id, { active_board_index: nextIdx });
+    } catch {
+      // Keep smooth local + projector switching even if transient network update lags
+    }
+  };
+
+  const handleToggleManualSpeakerFallback = async () => {
+    if (!session) return;
+    const nextFallback = !Boolean(session.manual_speaker_fallback);
+    try {
+      const res = await api.updateLectureState(session.id, { manual_speaker_fallback: nextFallback });
+      setSession(res.session);
+      if (nextFallback) {
+        setVoiceStatus('manual_fallback_active');
+        setVoiceStatusDetail('Explicit teacher fallback enabled — all audible voices will be transcribed.');
+        notify('info', 'Manual Fallback Enabled', 'Remember to disable once teacher voice verification is calibrated.');
+      } else {
+        setVoiceStatus(res.session.speaker_profile_id ? 'no_teacher_speech' : 'verification_unavailable');
+        setVoiceStatusDetail('Strict registered teacher verification restored.');
+        notify('success', 'Strict Voice Verification Active', 'Unregistered voices will be ignored.');
+      }
+    } catch (err) {
+      notify('error', 'Failed to update speaker mode', err instanceof Error ? err.message : '');
+    }
+  };
+
+  const handleDownloadBoardPng = async (boardIdx: number) => {
+    if (!canonical || boards.length === 0) return;
+    const target = boards[boardIdx];
+    if (!target) return;
+    setExportingBoardIdx(boardIdx);
+    try {
+      const diagramPngs = await collectDiagramPngsForDocument(canonical, svgMapRef.current);
+      const rendered = await renderBoardToPng(canonical, target, boards.length, diagramPngs);
+      downloadBlobFile(rendered.blob, rendered.filename);
+      notify('success', `Board ${target.pageNumber} Downloaded`, rendered.filename);
+    } catch (err) {
+      notify('error', 'Board PNG Export Failed', err instanceof Error ? err.message : '');
+    } finally {
+      setExportingBoardIdx(null);
+    }
+  };
+
+  const handleDownloadAllVisualizationsPdf = async () => {
+    if (!session || !canonical) return;
+    setExportingVizPdf(true);
+    try {
+      const diagramPngs = await collectDiagramPngsForDocument(canonical, svgMapRef.current);
+      const boardPayloads: Array<{ title: string; topic: string; png_data_url?: string }> = [];
+      for (const b of boards) {
+        const rendered = await renderBoardToPng(canonical, b, boards.length, diagramPngs);
+        boardPayloads.push({
+          title: rendered.title,
+          topic: rendered.topic,
+          png_data_url: rendered.dataUrl,
+        });
+      }
+      const pdf = await api.exportVisualizationsPdf(session.id, {
+        boards: boardPayloads,
+        diagram_pngs: diagramPngs,
+      });
+      notify('success', 'Visualizations PDF Ready', `${pdf.title} (${pdf.page_count} landscape pages)`);
+      window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+    } catch (err) {
+      notify('error', 'Visualizations Export Failed', err instanceof Error ? err.message : '');
+    } finally {
+      setExportingVizPdf(false);
+    }
+  };
   const handleOpenProjector = async () => {
     if (!session) return;
     if (window.liveclassElectron?.openProjector) {
       const res = await window.liveclassElectron.openProjector({
         sessionId: session.id,
+        displayId: session.projector_display_id,
         fullscreen: true,
       });
       setProjectorOpen(res.open);
       broadcastToProjector(canonical, session.layout_frozen);
+      setTimeout(() => broadcastToProjector(canonical, session.layout_frozen), 700);
     } else {
       window.open(`#projector?sessionId=${encodeURIComponent(session.id)}`, 'liveclass-projector-win', 'width=1280,height=760');
       setProjectorOpen(true);
@@ -280,7 +641,7 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
     }
   };
 
-  const handleGeneratePdf = async () => {
+  const handleGeneratePdf = async (openInViewer = true) => {
     if (!session) return;
     setGeneratingPdf(true);
     try {
@@ -291,7 +652,9 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
       }
       const pdf = await api.generateLecturePdf(session.id, pngs);
       notify('success', 'Academic PDF Generated', `${pdf.title} (${pdf.page_count} pages)`);
-      window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+      if (openInViewer) {
+        window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+      }
     } catch (err) {
       notify('error', 'PDF Generation Failed', err instanceof Error ? err.message : '');
     } finally {
@@ -300,18 +663,26 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   };
 
   const handleStopLecture = async () => {
-    if (!session) return;
-    recorder.stop();
-    const res = await api.updateLectureState(session.id, {
-      status: 'completed',
-      actual_duration_sec: elapsedSec,
-    });
-    setSession(res.session);
-    setCanonical(res.canonical_document);
-    setStopConfirmOpen(false);
-    await handleGeneratePdf();
-    notify('success', 'Lecture Completed', 'Session saved, academic PDF & institutional report generated.');
-    onSessionCompleted(session.id);
+    if (!session || stopping) return;
+    setStopping(true);
+    try {
+      recorder.stop();
+      const res = await api.updateLectureState(session.id, {
+        status: 'completed',
+        actual_duration_sec: elapsedSec,
+      });
+      setSession(res.session);
+      setCanonical(res.canonical_document);
+      broadcastToProjector(res.canonical_document, res.session.layout_frozen);
+      setStopConfirmOpen(false);
+      await handleGeneratePdf(false);
+      notify('success', 'Lecture Completed', 'Session saved, academic PDF & institutional report generated.');
+      onSessionCompleted(session.id);
+    } catch (err) {
+      notify('error', 'Failed to stop lecture', err instanceof Error ? err.message : '');
+    } finally {
+      setStopping(false);
+    }
   };
 
   if (!sessionId) {
@@ -336,6 +707,8 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   const secs = elapsedSec % 60;
   const formattedTime = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
+  const vMeta = VOICE_STATUS_META[voiceStatus] || VOICE_STATUS_META.no_teacher_speech;
+
   return (
     <div className="flex h-full flex-col gap-4">
       {/* Top Status Bar */}
@@ -351,7 +724,36 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <span
+            data-testid="live-voice-verification-pill"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium ${vMeta.cls}`}
+            title={voiceStatusDetail}
+          >
+            {voiceStatus === 'registered_teacher_verified' || voiceStatus === 'teacher_detected' ? (
+              <ShieldCheck className="h-3.5 w-3.5" />
+            ) : (
+              <ShieldAlert className="h-3.5 w-3.5" />
+            )}
+            {vMeta.label}
+          </span>
+          {session.audio_source_mode === 'wireless_phone' && (
+            <button
+              type="button"
+              onClick={() => setWirelessModalOpen(true)}
+              data-testid="top-wireless-mic-pill"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium ${
+                wirelessHost.pairing?.phone_connected
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-brand-teaRose bg-brand-blush text-brand-roseGold'
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              {wirelessHost.pairing?.phone_connected
+                ? `Phone ${wirelessHost.pairing.latency_ms > 0 ? `${Math.round(wirelessHost.pairing.latency_ms)}ms` : 'Connected'}`
+                : 'Phone Disconnected'}
+            </button>
+          )}
           <div className="rounded-xl bg-brand-blush px-3 py-1.5 font-mono font-semibold text-brand-roseGold border border-brand-teaRose/60">
             {formattedTime}
           </div>
@@ -390,6 +792,138 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
               {recorder.recording ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
               {recorder.recording ? 'Stop Mic' : 'Start Mic'}
             </button>
+          </div>
+
+          {/* Audio Input Source Switcher + Wireless Phone Telemetry */}
+          <div className="border-b border-brand-teaRose/40 bg-white px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+              <span>Audio Source</span>
+              {session.audio_source_mode === 'wireless_phone' && wirelessHost.pairing && (
+                <button
+                  type="button"
+                  onClick={() => setWirelessModalOpen(true)}
+                  className="text-brand-roseGold hover:underline inline-flex items-center gap-1 normal-case font-semibold"
+                >
+                  <Wifi className="h-3 w-3" /> QR / Phone Status
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {[
+                { id: 'laptop' as AudioSourceMode, label: 'Laptop', Icon: Laptop },
+                { id: 'external' as AudioSourceMode, label: 'External', Icon: Mic },
+                { id: 'wireless_phone' as AudioSourceMode, label: 'Phone QR', Icon: Smartphone },
+              ].map((opt) => {
+                const Icon = opt.Icon;
+                const active = (session.audio_source_mode || 'laptop') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSwitchAudioSource(opt.id)}
+                    className={`inline-flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'border-brand-roseGold bg-brand-roseGold text-white'
+                        : 'border-brand-teaRose/60 bg-brand-blush/25 text-ink-secondary hover:bg-brand-blush'
+                    }`}
+                  >
+                    <Icon className="h-3 w-3" />
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            {session.audio_source_mode === 'wireless_phone' && wirelessHost.pairing && (
+              <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg bg-brand-blush/40 px-2 py-1 text-[10px] border border-brand-teaRose/50">
+                <span className="font-semibold text-ink-primary">
+                  {wirelessHost.pairing.phone_connected
+                    ? wirelessHost.pairing.mic_active || wirelessHost.remoteStream
+                      ? 'Streaming Live'
+                      : 'Phone Connected (Idle)'
+                    : 'Waiting for Phone'}
+                </span>
+                <span className="text-brand-roseGold font-mono">
+                  {wirelessHost.pairing.latency_ms > 0 ? `${Math.round(wirelessHost.pairing.latency_ms)}ms · ` : ''}
+                  {wirelessHost.pairing.connection_quality}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Live Teacher Voice Security Strip */}
+          <div className="border-b border-brand-teaRose/40 bg-brand-blush/25 px-3 py-2 text-[11px] space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-ink-primary">{vMeta.label}</span>
+              {ignoredVoicesCount > 0 && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                  {ignoredVoicesCount} non-teacher ignored
+                </span>
+              )}
+            </div>
+            <p className="text-ink-secondary line-clamp-2">{voiceStatusDetail}</p>
+            {(voiceStatus === 'verification_unavailable' ||
+              voiceStatus === 'unregistered_voice_ignored' ||
+              Boolean(session.manual_speaker_fallback)) && (
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleToggleManualSpeakerFallback}
+                  className={`rounded-lg border px-2 py-0.5 text-[10px] font-semibold ${
+                    session.manual_speaker_fallback
+                      ? 'border-amber-400 bg-amber-100 text-amber-900'
+                      : 'border-brand-teaRose bg-white text-brand-roseGold hover:bg-brand-blush'
+                  }`}
+                >
+                  {session.manual_speaker_fallback
+                    ? 'Disable Manual Fallback (Restore Strict)'
+                    : 'Manual Fallback (Allow All Audio)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={recalibratingVoice}
+                  onClick={async () => {
+                    setRecalibratingVoice(true);
+                    try {
+                      const usePhone = session.audio_source_mode === 'wireless_phone';
+                      if (usePhone && !wirelessHost.remoteStream) {
+                        notify('error', 'Phone Mic Not Streaming', 'Tap Start Microphone on your Android phone first.');
+                        return;
+                      }
+                      notify('info', 'Speak Clearly (4s)', 'Recording updated voice calibration from active mic...');
+                      const wav = await recorder.recordOneShot(
+                        4000,
+                        usePhone ? wirelessHost.remoteStream : undefined,
+                      );
+                      const saved = session.speaker_profile_id
+                        ? await api.reenrollVoiceProfile(
+                            session.speaker_profile_id,
+                            true,
+                            wav,
+                            session.teacher_name,
+                          )
+                        : await api.enrollVoiceProfile(session.teacher_name || 'Teacher', true, wav);
+                      if (!session.speaker_profile_id) {
+                        const updated = await api.updateLectureState(session.id, {
+                          speaker_profile_id: saved.id,
+                        });
+                        setSession(updated.session);
+                      }
+                      setVoiceStatus('registered_teacher_verified');
+                      setVoiceStatusDetail('Recalibrated teacher voiceprint on active microphone.');
+                      setIgnoredVoicesCount(0);
+                      notify('success', 'Teacher Voice Recalibrated', `SNR ${saved.enrollment_snr_db ?? '-'} dB`);
+                    } catch (err) {
+                      notify('error', 'Calibration Failed', err instanceof Error ? err.message : '');
+                    } finally {
+                      setRecalibratingVoice(false);
+                    }
+                  }}
+                  className="rounded-lg border border-brand-roseGold/60 bg-white px-2 py-0.5 text-[10px] font-semibold text-brand-roseGold hover:bg-brand-blush disabled:opacity-50"
+                >
+                  {recalibratingVoice ? 'Calibrating (4s)...' : 'Recalibrate Voice (4s)'}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
@@ -471,39 +1005,198 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
           </form>
         </section>
 
-        {/* CENTRE PANEL — GENERATED LEARNING CONTENT (IDLE) */}
-        <section className="flex flex-col rounded-2xl border border-brand-teaRose/70 bg-brand-blush/25 p-5 shadow-card xl:col-span-6 overflow-y-auto max-h-[68vh]">
-          <IDLEBoardComposer
-            document={canonical}
-            layoutFrozen={session.layout_frozen}
-            manualOverrides={manualOverrides}
-            onSvgRendered={onSvgRendered}
-          />
+        {/* CENTRE PANEL — CONCEPT INTELLIGENCE & ADAPTIVE VISUALIZATION */}
+        <section className="flex flex-col rounded-2xl border border-brand-teaRose/70 bg-brand-blush/25 p-5 shadow-card xl:col-span-6 overflow-y-auto max-h-[68vh] space-y-4">
+          {/* Switcher between Adaptive Visuals (IDLE) and SA-PCG Concept Graph */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-xl border border-brand-teaRose bg-white p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setCenterTab('visuals')}
+                className={`rounded-lg px-3 py-1 font-semibold transition-colors ${
+                  centerTab === 'visuals'
+                    ? 'bg-brand-roseGold text-white'
+                    : 'text-ink-secondary hover:bg-brand-blush'
+                }`}
+              >
+                AI Visualization (IDLE)
+              </button>
+              <button
+                type="button"
+                onClick={() => setCenterTab('graph')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-semibold transition-colors ${
+                  centerTab === 'graph'
+                    ? 'bg-brand-roseGold text-white'
+                    : 'text-ink-secondary hover:bg-brand-blush'
+                }`}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                Concept Graph ({canonical?.concept_graph?.total_concepts || 0})
+              </button>
+            </div>
+
+            {alignments.some((a) => a.approval_status === 'pending_confirmation') && (
+              <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 border border-amber-200">
+                {alignments.filter((a) => a.approval_status === 'pending_confirmation').length} Pending Teacher Review
+              </span>
+            )}
+          </div>
+
+          {centerTab === 'visuals' ? (
+            <IDLEBoardComposer
+              document={canonical}
+              layoutFrozen={session.layout_frozen}
+              manualOverrides={manualOverrides}
+              activeBoardIndex={activeBoardIndex}
+              onActiveBoardChange={(idx) => {
+                handleBoardSwitch(idx);
+              }}
+              onBoardsChange={setBoards}
+              onSvgRendered={onSvgRendered}
+            />
+          ) : (
+            <ConceptGraphPanel
+              graph={canonical?.concept_graph}
+              activeConceptId={activeConceptId}
+              maxVisibleNodes={10}
+              onReviewRelationship={async (relId, st) => {
+                const updatedGraph = await api.reviewConceptRelationship(relId, { approval_status: st });
+                setCanonical((prev) => (prev ? { ...prev, concept_graph: updatedGraph } : prev));
+                notify('info', 'Relationship Updated', `Marked as ${st}`);
+              }}
+              onChangeConceptState={async (cid, st) => {
+                const updatedGraph = await api.updateConceptNode(cid, {
+                  coverage_state: st,
+                  is_teacher_confirmed: true,
+                });
+                setCanonical((prev) => (prev ? { ...prev, concept_graph: updatedGraph } : prev));
+                broadcastToProjector(
+                  canonical ? { ...canonical, concept_graph: updatedGraph } : null,
+                  session.layout_frozen,
+                );
+              }}
+            />
+          )}
+
+          {/* Confidence-Based Concept Alignment Review Queue */}
+          {alignments.filter((a) => a.approval_status === 'pending_confirmation').length > 0 && (
+            <div className="rounded-2xl border border-amber-200 bg-white p-4 space-y-2.5">
+              <div className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                Concept Alignment Confirmations (Teacher Control)
+              </div>
+              {alignments
+                .filter((a) => a.approval_status === 'pending_confirmation')
+                .slice(0, 4)
+                .map((al) => (
+                  <div
+                    key={al.id}
+                    className="rounded-xl border border-brand-teaRose/60 bg-brand-blush/25 p-3 text-xs space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-ink-primary">{al.concept_title}</span>
+                      <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold border border-amber-300 text-amber-900">
+                        {al.confidence_tier.toUpperCase()} ({Math.round(al.similarity_score * 100)}%) → {al.proposed_state}
+                      </span>
+                    </div>
+                    <p className="text-ink-secondary line-clamp-2">{al.evidence_excerpt}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.reviewAlignment(al.id, { action: 'confirm' });
+                          await loadLecture();
+                          notify('success', 'Concept Confirmed', al.concept_title);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                      >
+                        <Check className="h-3 w-3" /> Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.reviewAlignment(al.id, { action: 'reject' });
+                          await loadLecture();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose bg-white px-2.5 py-1 text-[11px] font-semibold text-brand-radicalRed hover:bg-rose-50"
+                      >
+                        <X className="h-3 w-3" /> Reject
+                      </button>
+                      {canonical?.concept_graph?.nodes && canonical.concept_graph.nodes.length > 0 && (
+                        <select
+                          defaultValue=""
+                          onChange={async (e) => {
+                            if (!e.target.value) return;
+                            await api.reviewAlignment(al.id, {
+                              action: 'correct',
+                              corrected_concept_id: e.target.value,
+                            });
+                            await loadLecture();
+                            notify('success', 'Alignment Corrected', 'Mapped to selected concept.');
+                          }}
+                          className="rounded-lg border border-brand-teaRose bg-white px-2 py-1 text-[11px]"
+                        >
+                          <option value="">Correct to another concept...</option>
+                          {canonical.concept_graph.nodes.map((cn) => (
+                            <option key={cn.id} value={cn.id}>
+                              {cn.title}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
 
           {canonical && canonical.sections.length > 0 && (
-            <div className="mt-5 border-t border-brand-teaRose/50 pt-4 space-y-2">
+            <div className="mt-2 border-t border-brand-teaRose/50 pt-4 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-brand-roseGold">
-                Teacher Section Review &amp; Manual Layout Overrides
+                Teacher Section Review, Approval &amp; Manual Layout Overrides
               </div>
               {canonical.sections.map((sec) => (
                 <div
                   key={sec.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs border border-brand-teaRose/60"
                 >
-                  <span className="font-medium text-ink-primary truncate max-w-[240px]">
-                    {sec.title}
-                  </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-medium text-ink-primary truncate max-w-[200px]">
+                      {sec.title}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextStatus = sec.approval_status === 'approved' ? 'pending_review' : 'approved';
+                        const updated = await api.updateContentSection(session.id, sec.id, {
+                          approval_status: nextStatus,
+                        });
+                        setCanonical(updated);
+                        broadcastToProjector(updated, session.layout_frozen);
+                      }}
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                        sec.approval_status === 'approved'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}
+                    >
+                      {sec.approval_status === 'approved' ? 'Approved' : 'Approve Note'}
+                    </button>
+                  </div>
                   <div className="flex items-center gap-2">
                     <select
                       value={manualOverrides[sec.id] || 'auto'}
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const val = e.target.value;
-                        setManualOverrides((prev) => {
-                          const next = { ...prev };
-                          if (val === 'auto') delete next[sec.id];
-                          else next[sec.id] = val as LayoutTemplateKind;
-                          return next;
-                        });
+                        const next = { ...manualOverrides };
+                        if (val === 'auto') delete next[sec.id];
+                        else next[sec.id] = val as LayoutTemplateKind;
+                        setManualOverrides(next);
+                        broadcastToProjector(canonical, session.layout_frozen, activeBoardIndex, next);
+                        try {
+                          await api.updateLectureState(session.id, { manual_layout_overrides: next });
+                        } catch {
+                          // ignore transient state persist failure
+                        }
                       }}
                       className="rounded-lg border border-brand-teaRose/70 px-2 py-1 text-[11px]"
                     >
@@ -603,40 +1296,79 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
               </div>
             </div>
           )}
+
+          {/* Mapped Previous-Year Questions for Active / Covered Concepts */}
+          {canonical?.concept_graph?.nodes &&
+            canonical.concept_graph.nodes.some((n) => n.previous_year_questions.length > 0) && (
+              <div className="border-t border-brand-teaRose/50 pt-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-800 mb-2">
+                  <HelpCircle className="h-3.5 w-3.5" />
+                  Mapped Previous-Year Questions
+                </div>
+                <div className="space-y-1.5">
+                  {canonical.concept_graph.nodes
+                    .filter((n) => !activeConceptId || n.id === activeConceptId || n.coverage_state !== 'pending')
+                    .flatMap((n) =>
+                      n.previous_year_questions.map((q) => ({ ...q, conceptTitle: n.title })),
+                    )
+                    .slice(0, 4)
+                    .map((q) => (
+                      <div key={q.id} className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2 text-[11px]">
+                        <div className="font-semibold text-emerald-900">
+                          {q.conceptTitle} {q.exam_year ? `(${q.exam_year})` : ''} {q.marks ? `· ${q.marks}m` : ''}
+                        </div>
+                        <div className="text-ink-primary mt-0.5 line-clamp-2">{q.question_text}</div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
         </section>
       </div>
 
       {/* Bottom Control Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-teaRose/70 bg-white px-5 py-3 shadow-card">
         <div className="flex flex-wrap items-center gap-2">
-          {session.status === 'live' ? (
-            <SecondaryButton
-              onClick={async () => {
-                recorder.pause();
-                const res = await api.updateLectureState(session.id, { status: 'paused' });
-                setSession(res.session);
-              }}
-            >
-              <Pause className="h-4 w-4" />
-              Pause
-            </SecondaryButton>
+          {session.status === 'completed' ? (
+            <>
+              <StatusBadge status="completed" />
+              <SecondaryButton onClick={() => onSessionCompleted(session.id)}>
+                <FileText className="h-4 w-4 text-brand-roseGold" />
+                View Report
+              </SecondaryButton>
+            </>
           ) : (
-            <SecondaryButton
-              onClick={async () => {
-                recorder.resume();
-                const res = await api.updateLectureState(session.id, { status: 'live' });
-                setSession(res.session);
-              }}
-            >
-              <Play className="h-4 w-4" />
-              Resume
-            </SecondaryButton>
-          )}
+            <>
+              {session.status === 'live' ? (
+                <SecondaryButton
+                  onClick={async () => {
+                    recorder.pause();
+                    const res = await api.updateLectureState(session.id, { status: 'paused' });
+                    setSession(res.session);
+                  }}
+                >
+                  <Pause className="h-4 w-4" />
+                  Pause
+                </SecondaryButton>
+              ) : (
+                <SecondaryButton
+                  onClick={async () => {
+                    recorder.resume();
+                    const res = await api.updateLectureState(session.id, { status: 'live' });
+                    setSession(res.session);
+                  }}
+                >
+                  <Play className="h-4 w-4" />
+                  Resume
+                </SecondaryButton>
+              )}
 
-          <PrimaryButton accent="red" onClick={() => setStopConfirmOpen(true)}>
-            <Square className="h-4 w-4" />
-            Stop Lecture
-          </PrimaryButton>
+              <PrimaryButton accent="red" onClick={() => setStopConfirmOpen(true)} disabled={stopping}>
+                <Square className="h-4 w-4" />
+                {stopping ? 'Stopping...' : 'Stop Lecture'}
+              </PrimaryButton>
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -657,9 +1389,17 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
             {projectorOpen ? 'Sync Projector' : 'Open Projector'}
           </SecondaryButton>
 
-          <PrimaryButton onClick={handleGeneratePdf} disabled={generatingPdf}>
+          <SecondaryButton
+            onClick={() => setVizModalOpen(true)}
+            disabled={boards.length === 0 && !canonical?.sections?.length}
+          >
+            <ImageIcon className="h-4 w-4 text-brand-roseGold" />
+            Download Visualizations
+          </SecondaryButton>
+
+          <PrimaryButton onClick={() => handleGeneratePdf(true)} disabled={generatingPdf}>
             <FileText className="h-4 w-4" />
-            {generatingPdf ? 'Generating PDF...' : 'Generate PDF Preview'}
+            {generatingPdf ? 'Generating Review...' : 'Download Lecture Review'}
           </PrimaryButton>
         </div>
       </div>
@@ -759,9 +1499,111 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
         title="End Lecture & Generate Documents"
         message="Stop audio capture, finalize this lecture session, and automatically generate the structured Academic PDF and Institutional Lecture Report?"
         confirmLabel="End Lecture & Generate PDF"
+        loading={stopping}
         onCancel={() => setStopConfirmOpen(false)}
         onConfirm={handleStopLecture}
       />
+
+      {/* Separate Visualization Export Modal */}
+      <Modal
+        open={vizModalOpen}
+        title="Download Lecture Visualizations"
+        onClose={() => setVizModalOpen(false)}
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-ink-secondary leading-relaxed">
+            Export generated visualization boards independently from your Lecture Review PDF. Preserves diagrams, flowcharts, comparison tables, formulas, and board layouts at high resolution.
+          </p>
+
+          <div className="rounded-xl border border-brand-teaRose bg-brand-blush/35 p-3.5 space-y-2.5">
+            <div className="text-xs font-semibold text-ink-primary">
+              Multi-Page Presentation PDF ({boards.length} {boards.length === 1 ? 'Board' : 'Boards'})
+            </div>
+            <PrimaryButton
+              onClick={handleDownloadAllVisualizationsPdf}
+              disabled={exportingVizPdf || boards.length === 0}
+              className="w-full justify-center text-xs"
+            >
+              <Download className="h-4 w-4" />
+              {exportingVizPdf ? 'Rendering Landscape PDF...' : 'Download All Boards (Landscape PDF)'}
+            </PrimaryButton>
+          </div>
+
+          {boards.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-ink-primary">
+                  Individual Visualization Boards (PNG)
+                </span>
+                <SecondaryButton
+                  onClick={() =>
+                    handleDownloadBoardPng(Math.max(0, Math.min(activeBoardIndex, boards.length - 1)))
+                  }
+                  disabled={exportingBoardIdx !== null}
+                  className="text-xs py-1"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-brand-roseGold" />
+                  Download Current Board (#{Math.max(1, Math.min(activeBoardIndex, boards.length - 1) + 1)})
+                </SecondaryButton>
+              </div>
+
+              <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                {boards.map((b, idx) => {
+                  const bTitle = b.sections[0]?.section?.title || b.topic;
+                  return (
+                    <div
+                      key={`viz-exp-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-brand-teaRose/60 bg-white px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-ink-primary truncate">
+                          Board {b.pageNumber}: {bTitle}
+                        </div>
+                        <div className="text-[11px] text-ink-muted truncate">{b.topic}</div>
+                      </div>
+                      <SecondaryButton
+                        onClick={() => handleDownloadBoardPng(idx)}
+                        disabled={exportingBoardIdx !== null}
+                        className="text-[11px] py-1 px-2.5 shrink-0"
+                      >
+                        <Download className="h-3 w-3" />
+                        {exportingBoardIdx === idx ? 'Exporting...' : 'PNG'}
+                      </SecondaryButton>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Wireless Smartphone Microphone Pairing Modal */}
+      <Modal
+        open={wirelessModalOpen}
+        title="Wireless Smartphone Microphone (Wi-Fi / WebRTC)"
+        onClose={() => setWirelessModalOpen(false)}
+      >
+        <div className="space-y-3">
+          <WirelessMicPairingPanel
+            pairing={wirelessHost.pairing}
+            creating={wirelessHost.creating}
+            hasWebRTCStream={Boolean(wirelessHost.remoteStream)}
+            onGeneratePairing={async () => {
+              const created = await wirelessHost.createPairing(session.id, session.title);
+              await api.updateLectureState(session.id, {
+                audio_source_mode: 'wireless_phone',
+                wireless_pairing_id: created.pairing_id,
+              });
+            }}
+            onDisconnectPhone={() => wirelessHost.disconnectPhone()}
+            onFallbackToLaptop={() => {
+              setWirelessModalOpen(false);
+              handleSwitchAudioSource('laptop');
+            }}
+          />
+        </div>
+      </Modal>
     </div>
   );
 };

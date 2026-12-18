@@ -59,6 +59,7 @@ export function useWavRecorder() {
   const [error, setError] = useState<string | null>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
+  const ownsTracksRef = useRef(true);
   const ctxRef = useRef<AudioContext | null>(null);
   const procRef = useRef<ScriptProcessorNode | null>(null);
   const sampleBufRef = useRef<number[]>([]);
@@ -69,10 +70,13 @@ export function useWavRecorder() {
   const stop = useCallback(() => {
     procRef.current?.disconnect();
     ctxRef.current?.close().catch(() => {});
-    streamRef.current?.getTracks().forEach((t) => t.stop());
+    if (ownsTracksRef.current) {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    }
     procRef.current = null;
     ctxRef.current = null;
     streamRef.current = null;
+    ownsTracksRef.current = true;
     sampleBufRef.current = [];
     setRecording(false);
     setPaused(false);
@@ -89,18 +93,83 @@ export function useWavRecorder() {
     setPaused(false);
   }, []);
 
-  const start = useCallback(
+  const attachMediaStream = useCallback(
     async (
+      stream: MediaStream,
       onChunk: (chunk: ChunkPayload) => void,
-      options?: { chunkDurationSec?: number; overlapSec?: number; deviceId?: string },
+      options?: { chunkDurationSec?: number; overlapSec?: number; ownsTracks?: boolean },
     ) => {
-      setError(null);
+      // Ensure any prior local/remote mic capture stops so two inputs are never mixed accidentally
+      procRef.current?.disconnect();
+      ctxRef.current?.close().catch(() => {});
+      if (ownsTracksRef.current) {
+        streamRef.current?.getTracks().forEach((t) => t.stop());
+      }
+
       const chunkSec = options?.chunkDurationSec ?? 10;
       const overlapSec = options?.overlapSec ?? 2;
       const stepSec = Math.max(2, chunkSec - overlapSec);
       const targetChunkSamples = chunkSec * 16000;
       const stepSamples = stepSec * 16000;
 
+      const ctx = new AudioContext();
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+
+      sampleBufRef.current = [];
+      chunkIndexRef.current = 0;
+      elapsedSecRef.current = 0;
+      pausedRef.current = false;
+
+      processor.onaudioprocess = (ev) => {
+        if (pausedRef.current) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) {
+          sumSq += input[i] * input[i];
+        }
+        const rms = Math.sqrt(sumSq / input.length);
+        setVolumeLevel(Math.min(1, rms * 6.5));
+
+        const down = downsampleTo16k(input, ctx.sampleRate);
+        for (let i = 0; i < down.length; i++) {
+          sampleBufRef.current.push(down[i]);
+        }
+
+        if (sampleBufRef.current.length >= targetChunkSamples) {
+          const slice = new Float32Array(sampleBufRef.current.slice(0, targetChunkSamples));
+          sampleBufRef.current = sampleBufRef.current.slice(stepSamples);
+          const idx = chunkIndexRef.current++;
+          const startSec = elapsedSecRef.current;
+          const endSec = startSec + chunkSec;
+          elapsedSecRef.current += stepSec;
+          onChunk({
+            chunkIndex: idx,
+            startSec,
+            endSec,
+            wavBlob: encodeWavPcm16(slice, 16000),
+          });
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(ctx.destination);
+      streamRef.current = stream;
+      ownsTracksRef.current = options?.ownsTracks ?? true;
+      ctxRef.current = ctx;
+      procRef.current = processor;
+      setRecording(true);
+      setPaused(false);
+    },
+    [],
+  );
+
+  const start = useCallback(
+    async (
+      onChunk: (chunk: ChunkPayload) => void,
+      options?: { chunkDurationSec?: number; overlapSec?: number; deviceId?: string },
+    ) => {
+      setError(null);
       try {
         const audioConstraints: MediaTrackConstraints | boolean =
           options?.deviceId && options.deviceId !== 'default' && options.deviceId !== 'browser_mic'
@@ -108,89 +177,67 @@ export function useWavRecorder() {
             : true;
 
         const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
-        const ctx = new AudioContext();
-        const source = ctx.createMediaStreamSource(stream);
-        const processor = ctx.createScriptProcessor(4096, 1, 1);
-
-        sampleBufRef.current = [];
-        chunkIndexRef.current = 0;
-        elapsedSecRef.current = 0;
-        pausedRef.current = false;
-
-        processor.onaudioprocess = (ev) => {
-          if (pausedRef.current) return;
-          const input = ev.inputBuffer.getChannelData(0);
-          let sumSq = 0;
-          for (let i = 0; i < input.length; i++) {
-            sumSq += input[i] * input[i];
-          }
-          const rms = Math.sqrt(sumSq / input.length);
-          setVolumeLevel(Math.min(1, rms * 6.5));
-
-          const down = downsampleTo16k(input, ctx.sampleRate);
-          for (let i = 0; i < down.length; i++) {
-            sampleBufRef.current.push(down[i]);
-          }
-
-          if (sampleBufRef.current.length >= targetChunkSamples) {
-            const slice = new Float32Array(sampleBufRef.current.slice(0, targetChunkSamples));
-            sampleBufRef.current = sampleBufRef.current.slice(stepSamples);
-            const idx = chunkIndexRef.current++;
-            const startSec = elapsedSecRef.current;
-            const endSec = startSec + chunkSec;
-            elapsedSecRef.current += stepSec;
-            onChunk({
-              chunkIndex: idx,
-              startSec,
-              endSec,
-              wavBlob: encodeWavPcm16(slice, 16000),
-            });
-          }
-        };
-
-        source.connect(processor);
-        processor.connect(ctx.destination);
-        streamRef.current = stream;
-        ctxRef.current = ctx;
-        procRef.current = processor;
-        setRecording(true);
-        setPaused(false);
+        await attachMediaStream(stream, onChunk, { ...options, ownsTracks: true });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to access microphone.';
         setError(msg);
         throw err;
       }
     },
-    [],
+    [attachMediaStream],
   );
 
-  const recordOneShot = useCallback(async (durationMs = 3000): Promise<Blob> => {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const ctx = new AudioContext();
-    const source = ctx.createMediaStreamSource(stream);
-    const processor = ctx.createScriptProcessor(4096, 1, 1);
-    const captured: number[] = [];
+  const startFromStream = useCallback(
+    async (
+      remoteStream: MediaStream,
+      onChunk: (chunk: ChunkPayload) => void,
+      options?: { chunkDurationSec?: number; overlapSec?: number },
+    ) => {
+      setError(null);
+      try {
+        await attachMediaStream(remoteStream, onChunk, { ...options, ownsTracks: false });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to attach wireless audio stream.';
+        setError(msg);
+        throw err;
+      }
+    },
+    [attachMediaStream],
+  );
 
-    processor.onaudioprocess = (ev) => {
-      const input = ev.inputBuffer.getChannelData(0);
-      let sumSq = 0;
-      for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
-      setVolumeLevel(Math.min(1, Math.sqrt(sumSq / input.length) * 6.5));
-      const down = downsampleTo16k(input, ctx.sampleRate);
-      for (let i = 0; i < down.length; i++) captured.push(down[i]);
-    };
+  const recordOneShot = useCallback(
+    async (durationMs = 3000, existingStream?: MediaStream | null): Promise<Blob> => {
+      const owns = !existingStream;
+      const stream = existingStream || (await navigator.mediaDevices.getUserMedia({ audio: true }));
+      const ctx = new AudioContext();
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const captured: number[] = [];
 
-    source.connect(processor);
-    processor.connect(ctx.destination);
+      processor.onaudioprocess = (ev) => {
+        const input = ev.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        setVolumeLevel(Math.min(1, Math.sqrt(sumSq / input.length) * 6.5));
+        const down = downsampleTo16k(input, ctx.sampleRate);
+        for (let i = 0; i < down.length; i++) captured.push(down[i]);
+      };
 
-    await new Promise((resolve) => setTimeout(resolve, durationMs));
-    processor.disconnect();
-    ctx.close().catch(() => {});
-    stream.getTracks().forEach((t) => t.stop());
-    setVolumeLevel(0);
+      source.connect(processor);
+      processor.connect(ctx.destination);
 
-    return encodeWavPcm16(new Float32Array(captured), 16000);
-  }, []);
+      await new Promise((resolve) => setTimeout(resolve, durationMs));
+      processor.disconnect();
+      ctx.close().catch(() => {});
+      if (owns) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+      setVolumeLevel(0);
+
+      return encodeWavPcm16(new Float32Array(captured), 16000);
+    },
+    [],
+  );
 
   return {
     recording,
@@ -198,6 +245,7 @@ export function useWavRecorder() {
     volumeLevel,
     error,
     start,
+    startFromStream,
     stop,
     pause,
     resume,

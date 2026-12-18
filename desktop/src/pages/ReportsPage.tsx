@@ -152,6 +152,39 @@ export const ReportsPage: React.FC = () => {
                           </span>
                         ))}
                       </div>
+                      {((rd.concepts_covered as string[])?.length > 0 ||
+                        (rd.concepts_partial as string[])?.length > 0 ||
+                        (rd.concepts_pending as string[])?.length > 0) && (
+                        <div className="mt-2.5 flex flex-wrap gap-2 text-[11px]">
+                          <span className="rounded bg-emerald-50 px-2 py-0.5 text-emerald-800 border border-emerald-200">
+                            Covered: {(rd.concepts_covered as string[])?.length || 0}
+                          </span>
+                          <span className="rounded bg-amber-50 px-2 py-0.5 text-amber-900 border border-amber-200">
+                            Partial: {(rd.concepts_partial as string[])?.length || 0}
+                          </span>
+                          <span className="rounded bg-gray-100 px-2 py-0.5 text-ink-secondary border border-gray-200">
+                            Pending: {(rd.concepts_pending as string[])?.length || 0}
+                          </span>
+                          {(rd.previous_year_questions_mapped as unknown[])?.length > 0 && (
+                            <span className="rounded bg-brand-blush px-2 py-0.5 text-brand-roseGold border border-brand-teaRose">
+                              Mapped PYQs: {(rd.previous_year_questions_mapped as unknown[]).length}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {Boolean(rd.latency_metrics) && (
+                        <div className="mt-2 flex flex-wrap gap-2 text-[10px] text-ink-muted">
+                          {Object.entries(
+                            rd.latency_metrics as Record<string, { count: number; p50_ms: number | null; p95_ms: number | null }>,
+                          )
+                            .filter(([, m]) => m.count > 0)
+                            .map(([stage, m]) => (
+                              <span key={stage} className="rounded bg-surface-warm px-2 py-0.5 border border-brand-teaRose/40">
+                                {stage}: p50 {m.p50_ms}ms / p95 {m.p95_ms}ms
+                              </span>
+                            ))}
+                        </div>
+                      )}
                       {rep.remarks && (
                         <p className="mt-2 text-xs text-ink-secondary italic">Remarks: {rep.remarks}</p>
                       )}

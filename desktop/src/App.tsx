@@ -37,6 +37,7 @@ const AppShell: React.FC = () => {
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [activeSessionTitle, setActiveSessionTitle] = useState<string>('');
+  const [hasLiveSession, setHasLiveSession] = useState(false);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
   const [globalSearch, setGlobalSearch] = useState('');
 
@@ -93,8 +94,10 @@ const AppShell: React.FC = () => {
     try {
       const detail = await api.getLectureDetail(sessionId);
       setActiveSessionTitle(detail.session.title);
+      setHasLiveSession(detail.session.status === 'live' || detail.session.status === 'paused');
     } catch {
       setActiveSessionTitle('');
+      setHasLiveSession(false);
     }
     setActivePage('live-classroom');
   };
@@ -123,7 +126,7 @@ const AppShell: React.FC = () => {
         onNavigate={setActivePage}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-        hasLiveSession={Boolean(activeSessionId)}
+        hasLiveSession={hasLiveSession}
       />
 
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
@@ -171,7 +174,10 @@ const AppShell: React.FC = () => {
               {activePage === 'live-classroom' && (
                 <LiveClassroomPage
                   sessionId={activeSessionId}
-                  onSessionCompleted={() => setActivePage('reports')}
+                  onSessionCompleted={() => {
+                    setHasLiveSession(false);
+                    setActivePage('reports');
+                  }}
                   onStartNewClick={() => setActivePage('new-lecture')}
                 />
               )}

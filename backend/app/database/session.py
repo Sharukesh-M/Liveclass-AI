@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import get_settings
@@ -64,11 +64,52 @@ def reset_engine(new_url: str | None = None):
     _SessionLocal = None
 
 
+def ensure_schema_columns(engine) -> None:
+    """Safely adds additive columns to existing SQLite/PostgreSQL tables without dropping data."""
+    inspector = inspect(engine)
+    table_names = set(inspector.get_table_names())
+    is_pg = engine.dialect.name == "postgresql"
+
+    additions: dict[str, list[tuple[str, str]]] = {
+        "speaker_profiles": [
+            ("enrollment_snr_db", "FLOAT DEFAULT 0.0"),
+            ("voiced_duration_sec", "FLOAT DEFAULT 0.0"),
+            ("quality_score", "FLOAT DEFAULT 0.0"),
+        ],
+        "lecture_sessions": [
+            ("require_teacher_approval", "BOOLEAN DEFAULT FALSE" if is_pg else "INTEGER DEFAULT 0"),
+            ("visual_budget_max_cards", "INTEGER DEFAULT 3"),
+            ("confidence_high_threshold", "FLOAT DEFAULT 0.78"),
+            ("confidence_medium_threshold", "FLOAT DEFAULT 0.52"),
+            ("manual_speaker_fallback", "BOOLEAN DEFAULT FALSE" if is_pg else "INTEGER DEFAULT 0"),
+            ("active_board_index", "INTEGER DEFAULT 0"),
+            ("manual_layout_overrides", "JSON DEFAULT '{}'" if not is_pg else "JSONB DEFAULT '{}'::jsonb"),
+            ("audio_source_mode", "VARCHAR(32) DEFAULT 'laptop'"),
+            ("wireless_pairing_id", "VARCHAR(64)"),
+        ],
+        "generated_contents": [
+            ("concept_id", "VARCHAR(36)"),
+            ("approval_status", "VARCHAR(32) DEFAULT 'approved'"),
+        ],
+    }
+
+    with engine.begin() as conn:
+        for table, cols in additions.items():
+            if table not in table_names:
+                continue
+            existing_cols = {c["name"] for c in inspector.get_columns(table)}
+            for col_name, col_ddl in cols:
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_ddl}"))
+                    logger.info("Migrated %s.%s", table, col_name)
+
+
 def init_db() -> None:
     from app.database import models  # noqa: F401
 
     engine = get_engine()
     Base.metadata.create_all(bind=engine)
+    ensure_schema_columns(engine)
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -1,7 +1,7 @@
 import React from 'react';
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
-import { composeBoardPages, decideSectionLayout } from '@/layouts/idle/engine';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { applyVisualBudget, composeBoardPages, decideSectionLayout } from '@/layouts/idle/engine';
 import { IDLEBoardComposer } from '@/layouts/idle/IDLEBoardComposer';
 import { FormulaRenderer } from '@/components/visuals/FormulaRenderer';
 import { ProjectorView } from '@/projector/ProjectorView';
@@ -102,7 +102,7 @@ describe('Intelligent Dynamic Layout Engine (IDLE)', () => {
     };
 
     render(<IDLEBoardComposer document={doc} />);
-    expect(screen.getByText('Mutex vs Semaphore')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Mutex vs Semaphore' })).toBeInTheDocument();
     expect(screen.getByText('Single thread')).toBeInTheDocument();
 
     render(
@@ -124,5 +124,235 @@ describe('Intelligent Dynamic Layout Engine (IDLE)', () => {
     expect(screen.getByText(/Smart Digital Board/i)).toBeInTheDocument();
     expect(screen.queryByText(/API Key/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Settings/i)).not.toBeInTheDocument();
+  });
+
+  it('enforces Visual Budget and teacher approval filtering on Projector mode', () => {
+    const sections = [1, 2, 3, 4].map((i) =>
+      baseSection({
+        id: `b-${i}`,
+        title: `Concept Card ${i}`,
+        approval_status: i === 4 ? 'pending_review' : 'approved',
+      }),
+    );
+
+    const budget = applyVisualBudget(sections, 2);
+    expect(budget.visible).toHaveLength(2);
+    expect(budget.collapsedEarlier).toHaveLength(2);
+    expect(budget.visible[1].title).toBe('Concept Card 4');
+
+    const doc: CanonicalLectureDocument = {
+      session_id: 'sess-proj',
+      metadata: {
+        title: 'NLP Lecture',
+        institution_name: 'Institute',
+        department: 'CSE',
+        class_year: 'Year 4',
+        subject_name: 'NLP',
+        subject_code: 'CS410',
+        unit_title: 'Unit 1',
+        chapter: 'Ch 1',
+        teacher_name: 'Dr. Sen',
+        lecture_date: '2026-12-17',
+        start_time: '10:00',
+        end_time: '',
+        actual_duration_sec: 300,
+        language: 'en',
+        status: 'live',
+        require_teacher_approval: true,
+        visual_budget_max_cards: 2,
+      },
+      topics_covered: ['Tokenization'],
+      references: [],
+      sections,
+      concept_graph: {
+        subject_id: 'sub-1',
+        total_concepts: 2,
+        counts: { pending: 1, partial: 0, covered: 1 },
+        coverage_pct: 50,
+        nodes: [
+          {
+            id: 'c-1',
+            subject_id: 'sub-1',
+            title: 'Tokenization',
+            subtopic: 'Unit 1',
+            description: 'Splits text into tokens',
+            keywords: ['token'],
+            textbook_source: 'Jurafsky',
+            textbook_page: 12,
+            coverage_state: 'covered',
+            confidence_score: 0.9,
+            is_teacher_confirmed: true,
+            evidence_count: 2,
+            evidence_timestamps: [],
+            previous_year_questions: [],
+            ai_practice_questions: [],
+            order_index: 0,
+          },
+          {
+            id: 'c-2',
+            subject_id: 'sub-1',
+            title: 'Lemmatization',
+            subtopic: 'Unit 1',
+            description: 'Morphological base form',
+            keywords: ['lemma'],
+            textbook_source: 'Jurafsky',
+            textbook_page: 18,
+            coverage_state: 'pending',
+            confidence_score: 0.0,
+            is_teacher_confirmed: false,
+            evidence_count: 0,
+            evidence_timestamps: [],
+            previous_year_questions: [],
+            ai_practice_questions: [],
+            order_index: 1,
+          },
+        ],
+        edges: [
+          {
+            id: 'e-1',
+            source_concept_id: 'c-1',
+            target_concept_id: 'c-2',
+            relationship_label: 'precedes',
+            source_kind: 'textbook',
+            confidence: 0.85,
+            approval_status: 'approved',
+          },
+        ],
+      },
+    };
+
+    render(<IDLEBoardComposer document={doc} projectorMode />);
+    // Pending-review card 4 must be withheld when require_teacher_approval is true
+    expect(screen.queryByText('Concept Card 4')).not.toBeInTheDocument();
+    // Concept graph renders progressive coverage indicators on projector
+    expect(screen.getByText(/50% Covered/i)).toBeInTheDocument();
+    expect(screen.getAllByText('Lemmatization').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('switches across multiple boards via Prev, Next, and direct tabs without snapping back', () => {
+    const nlpDoc: CanonicalLectureDocument = {
+      session_id: 'sess-nlp',
+      metadata: {
+        title: 'NLP Masterclass',
+        institution_name: 'National Institute',
+        department: 'CSE',
+        class_year: 'Year 4',
+        subject_name: 'NLP',
+        subject_code: 'CS410',
+        unit_title: 'Unit 1',
+        chapter: 'Ch 1',
+        teacher_name: 'Dr. Sen',
+        lecture_date: '2026-12-17',
+        start_time: '09:00',
+        end_time: '',
+        actual_duration_sec: 420,
+        language: 'en',
+        status: 'live',
+      },
+      topics_covered: ['Definition of NLP', 'NLP Architecture', 'NLP Applications', 'NLP Techniques'],
+      references: [],
+      sections: [
+        baseSection({
+          id: 'nlp-1',
+          topic: 'Definition of NLP',
+          title: 'What is NLP?',
+          content_type: 'definition',
+          definitions: [{ term: 'NLP', definition: 'Computational analysis of human language.' }],
+        }),
+        baseSection({
+          id: 'nlp-2',
+          topic: 'NLP Architecture',
+          title: 'Transformer Pipeline',
+          content_type: 'architecture',
+          explanation: 'Self-attention encoder decoder stack.',
+        }),
+        baseSection({
+          id: 'nlp-3',
+          topic: 'NLP Applications',
+          title: 'Real-World Uses',
+          content_type: 'explanation',
+          explanation: 'Machine translation, summarization, and QA systems.',
+        }),
+        baseSection({
+          id: 'nlp-4',
+          topic: 'NLP Techniques',
+          title: 'Tokenization & Stemming',
+          content_type: 'process',
+          explanation: 'Breaking text into normalized subwords.',
+        }),
+      ],
+    };
+
+    const { rerender } = render(<IDLEBoardComposer document={nlpDoc} />);
+
+    // Defaults cleanly to latest Board 4
+    expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 4 / 4');
+    expect(screen.getByRole('heading', { name: 'Tokenization & Stemming' })).toBeInTheDocument();
+
+    // Clicking Previous moves to Board 3 and stays there (does not snap back!)
+    fireEvent.click(screen.getByRole('button', { name: /previous board/i }));
+    expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 3 / 4');
+    expect(screen.getByRole('heading', { name: 'Real-World Uses' })).toBeInTheDocument();
+
+    // Direct tab jump to Board 1
+    fireEvent.click(screen.getByRole('tab', { name: /1\.\s*What is NLP\?/i }));
+    expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 1 / 4');
+    expect(screen.getByRole('heading', { name: 'What is NLP?' })).toBeInTheDocument();
+
+    // Next moves to Board 2
+    fireEvent.click(screen.getByRole('button', { name: /next board/i }));
+    expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 2 / 4');
+    expect(screen.getByRole('heading', { name: 'Transformer Pipeline' })).toBeInTheDocument();
+
+    // Single board case disables Previous & Next without duplicating boards
+    const singleDoc = { ...nlpDoc, sections: [nlpDoc.sections[0]] };
+    rerender(<IDLEBoardComposer document={singleDoc} />);
+    expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 1 / 1');
+    expect(screen.getByRole('button', { name: /previous board/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /next board/i })).toBeDisabled();
+  });
+
+  it('synchronizes controlled board switches cleanly for Teacher + Projector views', () => {
+    const onBoardChange = vi.fn();
+    const doc: CanonicalLectureDocument = {
+      session_id: 'sess-sync',
+      metadata: {
+        title: 'Sync Lecture',
+        institution_name: 'Inst',
+        department: 'CSE',
+        class_year: 'Year 3',
+        subject_name: 'AI',
+        subject_code: 'CS305',
+        unit_title: 'Unit 1',
+        chapter: 'Ch 1',
+        teacher_name: 'Dr. Rao',
+        lecture_date: '2026-12-17',
+        start_time: '10:00',
+        end_time: '',
+        actual_duration_sec: 200,
+        language: 'en',
+        status: 'live',
+      },
+      topics_covered: ['Topic One', 'Topic Two'],
+      references: [],
+      sections: [
+        baseSection({ id: 's1', topic: 'Topic One', title: 'First Concept' }),
+        baseSection({ id: 's2', topic: 'Topic Two', title: 'Second Concept' }),
+      ],
+    };
+
+    render(
+      <IDLEBoardComposer
+        document={doc}
+        projectorMode
+        activeBoardIndex={0}
+        onActiveBoardChange={onBoardChange}
+      />,
+    );
+    expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 1 / 2');
+    expect(screen.getByRole('heading', { name: 'First Concept' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /next board/i }));
+    expect(onBoardChange).toHaveBeenCalledWith(1, expect.objectContaining({ pageNumber: 2, topic: 'Topic Two' }));
   });
 });

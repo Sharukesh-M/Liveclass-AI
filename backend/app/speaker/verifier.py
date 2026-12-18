@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Sequence
 
 import numpy as np
 
+from app.audio.pipeline import detect_voice_activity
+from app.config import get_settings
 from app.utils.logger import get_logger
 
 logger = get_logger("speaker.verify")
@@ -16,56 +19,243 @@ class SpeakerVerificationResult:
     confidence: float
     is_uncertain: bool
     model_used: str
+    status_code: str = "no_teacher_speech"
+    reason: str = ""
+    overlap_suspected: bool = False
+    teacher_speech_ratio: float = 0.0
+    filtered_teacher_samples: np.ndarray | None = field(default=None, repr=False)
+
+
+def _select_voiced_frames(
+    samples: np.ndarray,
+    sample_rate: int = 16000,
+) -> tuple[np.ndarray, float]:
+    """
+    Slices mono float32 audio into 25ms Hamming frames (10ms hop), normalizes gain,
+    and returns voiced speech frames above the silence floor alongside voiced duration (sec).
+    """
+    if len(samples) < 400:
+        return np.zeros((0, 400), dtype=np.float32), 0.0
+
+    # Volume-invariant RMS normalization over active signal so microphone distance
+    # or preamp gain differences do not bias speaker identity comparison.
+    peak = float(np.max(np.abs(samples)))
+    if peak < 1e-4:
+        return np.zeros((0, 400), dtype=np.float32), 0.0
+
+    norm_samples = samples.astype(np.float32)
+    # Normalize by 99th-percentile active peak rather than full-chunk RMS so sparse utterances
+    # inside a 10s window never clip peaks or boost silence-floor noise.
+    ref_peak = float(np.percentile(np.abs(norm_samples), 99))
+    if ref_peak > 1e-4:
+        norm_samples = np.clip(norm_samples / (ref_peak * 1.15), -1.0, 1.0)
+
+    frame_len = max(160, int(0.025 * sample_rate))
+    hop = max(80, int(0.010 * sample_rate))
+    n_frames = 1 + max(0, (len(norm_samples) - frame_len) // hop)
+    if n_frames <= 1:
+        return np.zeros((0, frame_len), dtype=np.float32), 0.0
+
+    window = np.hamming(frame_len).astype(np.float32)
+    frames = np.stack(
+        [norm_samples[i * hop : i * hop + frame_len] * window for i in range(n_frames)]
+    )
+    energies = np.sqrt(np.mean(frames**2, axis=1))
+    noise_floor = float(np.percentile(energies, 20))
+    speech_ref = float(np.percentile(energies, 92))
+    thresh = max(0.018, noise_floor * 1.9, speech_ref * 0.22)
+    voiced = frames[energies >= thresh]
+    voiced_sec = len(voiced) * (hop / float(sample_rate))
+    if len(voiced) == 0:
+        return frames, 0.0
+    return voiced, round(voiced_sec, 2)
+
+
+def validate_enrollment_audio(
+    samples: np.ndarray,
+    sample_rate: int = 16000,
+) -> dict[str, Any]:
+    """
+    Validates enrollment audio quality before creating or updating a teacher voice profile:
+    enforces sufficient voiced speech duration, audible speech activity, SNR, and non-clipping.
+    """
+    duration_sec = len(samples) / float(max(1, sample_rate))
+    if duration_sec < 1.5:
+        return {
+            "valid": False,
+            "reason": "Recording is too short. Speak clearly for at least 2 seconds.",
+            "duration_sec": round(duration_sec, 2),
+            "voiced_duration_sec": 0.0,
+            "snr_db": 0.0,
+            "quality_score": 0.0,
+        }
+
+    vad = detect_voice_activity(samples, sample_rate)
+    voiced, voiced_sec = _select_voiced_frames(samples, sample_rate)
+    clip_ratio = float(np.mean(np.abs(samples) > 0.985))
+
+    if not vad.has_speech or voiced_sec < 1.0 or len(voiced) < 25:
+        return {
+            "valid": False,
+            "reason": "Insufficient clear voiced speech detected. Please speak into the microphone.",
+            "duration_sec": round(duration_sec, 2),
+            "voiced_duration_sec": voiced_sec,
+            "snr_db": vad.snr_db,
+            "quality_score": 0.0,
+        }
+
+    if vad.snr_db < 4.5:
+        return {
+            "valid": False,
+            "reason": f"Background noise is too high (SNR {vad.snr_db} dB). Move closer or reduce noise.",
+            "duration_sec": round(duration_sec, 2),
+            "voiced_duration_sec": voiced_sec,
+            "snr_db": vad.snr_db,
+            "quality_score": 0.2,
+        }
+
+    if clip_ratio > 0.15:
+        return {
+            "valid": False,
+            "reason": "Microphone input is heavily clipped. Lower input gain and re-record.",
+            "duration_sec": round(duration_sec, 2),
+            "voiced_duration_sec": voiced_sec,
+            "snr_db": vad.snr_db,
+            "quality_score": 0.3,
+        }
+
+    snr_score = min(1.0, max(0.0, (vad.snr_db - 4.0) / 20.0))
+    dur_score = min(1.0, voiced_sec / 3.0)
+    quality = round(0.6 * snr_score + 0.4 * dur_score, 3)
+
+    return {
+        "valid": True,
+        "reason": "Enrollment audio quality verified.",
+        "duration_sec": round(duration_sec, 2),
+        "voiced_duration_sec": voiced_sec,
+        "snr_db": vad.snr_db,
+        "quality_score": quality,
+    }
+
+
+def _try_ecapa_tdnn_embedding(samples: np.ndarray, sample_rate: int = 16000) -> list[float] | None:
+    """
+    Uses locally cached SpeechBrain ECAPA-TDNN weights if explicitly placed under
+    `storage/models/ecapa-tdnn` without performing unexpected network downloads.
+    """
+    try:
+        model_dir = get_settings().resolved_storage_dir / "models" / "ecapa-tdnn"
+        if not (model_dir / "hyperparams.yaml").exists():
+            return None
+        import torch  # type: ignore
+        from speechbrain.inference.speaker import EncoderClassifier  # type: ignore
+
+        classifier = EncoderClassifier.from_hparams(source=str(model_dir), savedir=str(model_dir))
+        tensor = torch.tensor(samples, dtype=torch.float32).unsqueeze(0)
+        with torch.no_grad():
+            emb = classifier.encode_batch(tensor).squeeze().cpu().numpy()
+        norm = float(np.linalg.norm(emb))
+        if norm > 1e-8:
+            emb = emb / norm
+        return [round(float(x), 6) for x in emb]
+    except Exception:
+        return None
 
 
 def extract_voice_embedding(samples: np.ndarray, sample_rate: int = 16000) -> list[float]:
     """
-    Extracts a compact 40-dimensional log-mel + spectral-centroid voiceprint embedding.
-    Uses SpeechBrain ECAPA-TDNN if installed and initialized, otherwise deterministic
-    40-band log-spectral statistics suitable for local cosine similarity verification.
+    Extracts a compact 40-dimensional volume-invariant Harmonic-Spectral voiceprint:
+    - 24 fine log-spaced spectral envelope features (vocal tract + formant shape)
+    - 8 normalized autocorrelation pitch-register features (74 Hz - 450 Hz)
+    - 8 spectral dynamic / contrast features
     """
-    if len(samples) < 400:
+    voiced, _ = _select_voiced_frames(samples, sample_rate)
+    if len(voiced) <= 2:
         return [0.0] * 40
-
-    # Emphasize speech frames above silence floor
-    frame_len = max(160, int(0.025 * sample_rate))
-    hop = max(80, int(0.010 * sample_rate))
-    n_frames = 1 + max(0, (len(samples) - frame_len) // hop)
-    if n_frames <= 1:
-        return [0.0] * 40
-
-    window = np.hamming(frame_len).astype(np.float32)
-    frames = np.stack([samples[i * hop : i * hop + frame_len] * window for i in range(n_frames)])
-    energies = np.sqrt(np.mean(frames**2, axis=1))
-    thresh = max(0.005, float(np.percentile(energies, 30)))
-    voiced = frames[energies >= thresh]
-    if len(voiced) == 0:
-        voiced = frames
 
     spec = np.abs(np.fft.rfft(voiced, axis=1)) + 1e-6
     log_spec = np.log(spec)
     n_bins = log_spec.shape[1]
 
-    # Split spectrum into 20 log-spaced bands -> mean + std = 40 dims
-    edges = np.unique(np.geomspace(1, n_bins, num=21, dtype=int))
-    means: list[float] = []
-    stds: list[float] = []
+    # 1. 24 narrow log-spaced spectral bands (capturing harmonic envelope & timbre)
+    edges = np.unique(np.geomspace(2, max(26, n_bins), num=25, dtype=int))
+    band_means: list[float] = []
+    band_stds: list[float] = []
     for i in range(len(edges) - 1):
         lo, hi = int(edges[i]), int(edges[i + 1])
         band = log_spec[:, lo : max(lo + 1, hi)]
-        means.append(float(np.mean(band)))
-        stds.append(float(np.std(band)))
+        band_means.append(float(np.mean(band)))
+        band_stds.append(float(np.std(band)))
 
-    vec = np.array((means + stds)[:40], dtype=np.float32)
-    if len(vec) < 40:
-        vec = np.pad(vec, (0, 40 - len(vec)))
+    env = np.array((band_means + [0.0] * 24)[:24], dtype=np.float32)
+    env = env - float(np.mean(env))
+    env_norm = float(np.linalg.norm(env))
+    if env_norm > 1e-8:
+        env = env / env_norm
 
-    # Cepstral mean normalization across bands for channel invariance
-    vec = vec - np.mean(vec)
+    # 2. 8 autocorrelation pitch-register bins (strong separator of F0 registers & speaker timbre)
+    # Lags corresponding to ~450Hz down to ~74Hz at 16kHz -> lags 35..216
+    min_lag = max(16, int(sample_rate / 450.0))
+    max_lag = min(voiced.shape[1] - 4, int(sample_rate / 74.0))
+    pitch_hist = np.zeros(8, dtype=np.float32)
+    if max_lag > min_lag + 8:
+        # Take normalized autocorrelation on active voiced subset
+        step = max(1, len(voiced) // 48)
+        sub = voiced[::step]
+        sub = sub - np.mean(sub, axis=1, keepdims=True)
+        energy = np.sum(sub**2, axis=1) + 1e-8
+        lag_edges = np.linspace(min_lag, max_lag, 9, dtype=int)
+        for bi in range(8):
+            l0, l1 = int(lag_edges[bi]), int(lag_edges[bi + 1])
+            corrs: list[float] = []
+            for lag in range(l0, max(l0 + 1, l1)):
+                c = np.sum(sub[:, :-lag] * sub[:, lag:], axis=1) / energy
+                corrs.append(float(np.mean(np.maximum(0.0, c))))
+            pitch_hist[bi] = max(corrs) if corrs else 0.0
+    pitch_hist = pitch_hist - float(np.mean(pitch_hist))
+    p_norm = float(np.linalg.norm(pitch_hist))
+    if p_norm > 1e-8:
+        pitch_hist = pitch_hist / p_norm
+
+    # 3. 8 temporal spectral-modulation / std features (coarsely pooled)
+    dyn = np.array((band_stds + [0.0] * 24)[:24], dtype=np.float32)
+    dyn_pooled = dyn.reshape(8, 3).mean(axis=1)
+    dyn_pooled = dyn_pooled - float(np.mean(dyn_pooled))
+    d_norm = float(np.linalg.norm(dyn_pooled))
+    if d_norm > 1e-8:
+        dyn_pooled = dyn_pooled / d_norm
+
+    # Weight spectral envelope & pitch register highest for speaker identity
+    vec = np.concatenate([env * 1.4, pitch_hist * 1.15, dyn_pooled * 0.45]).astype(np.float32)
     norm = float(np.linalg.norm(vec))
     if norm > 1e-8:
         vec = vec / norm
     return [round(float(x), 6) for x in vec]
+
+
+def _cosine_similarity(probe: Sequence[float], ref: Sequence[float]) -> float:
+    n = min(len(probe), len(ref))
+    if n < 10:
+        return 0.0
+    p = np.array(probe[:n], dtype=np.float32)
+    r = np.array(ref[:n], dtype=np.float32)
+    pn = float(np.linalg.norm(p))
+    rn = float(np.linalg.norm(r))
+    if pn < 1e-6 or rn < 1e-6:
+        return 0.0
+    return float(np.dot(p, r) / (pn * rn))
+
+
+def _calibrated_confidence(cos: float) -> float:
+    """
+    Maps raw cosine similarity to sharp speaker verification confidence [0, 1] via power 2.2 curve:
+    - Matching enrolled voice (cos 0.82-1.0 across laptop or phone mics) maps to 0.65-1.00
+    - Simultaneous multi-speaker interference (cos <= 0.80) maps below 0.62 into uncertain
+    - Unregistered speakers (cos < 0.65) map below 0.39 and are cleanly rejected as 'other'
+    """
+    if cos <= 0.0:
+        return 0.0
+    return round(max(0.0, min(1.0, cos**2.2)), 3)
 
 
 def verify_teacher_speaker(
@@ -76,9 +266,9 @@ def verify_teacher_speaker(
     sample_rate: int = 16000,
 ) -> SpeakerVerificationResult:
     """
-    Compares incoming audio against the enrolled teacher voice profile.
-    Never silently pretends uncertain speech is confirmed teacher speech:
-    marks low/borderline confidence segments as 'uncertain'.
+    Compares incoming voiced audio against the registered teacher voice profile.
+    Supports sub-window sequential speaker gating and strict rejection of unregistered
+    background speakers or uncertain/overlapping speech.
     """
     if not filtering_enabled:
         return SpeakerVerificationResult(
@@ -86,32 +276,130 @@ def verify_teacher_speaker(
             confidence=1.0,
             is_uncertain=False,
             model_used="filtering_disabled",
+            status_code="manual_fallback_active",
+            reason="Teacher voice filtering is disabled by configuration.",
+            teacher_speech_ratio=1.0,
         )
 
     if not enrolled_embedding or len(enrolled_embedding) < 10:
         return SpeakerVerificationResult(
             speaker_label="uncertain",
-            confidence=0.5,
+            confidence=0.0,
             is_uncertain=True,
             model_used="no_enrolled_profile",
+            status_code="verification_unavailable",
+            reason="No enrolled teacher voice profile is active. Enroll or select your voice profile first.",
+            teacher_speech_ratio=0.0,
         )
 
-    probe = np.array(extract_voice_embedding(samples, sample_rate), dtype=np.float32)
-    ref = np.array(enrolled_embedding[: len(probe)], dtype=np.float32)
-    if np.linalg.norm(probe) < 1e-6 or np.linalg.norm(ref) < 1e-6:
+    vad = detect_voice_activity(samples, sample_rate)
+    if not vad.has_speech:
         return SpeakerVerificationResult(
             speaker_label="uncertain",
             confidence=0.0,
             is_uncertain=True,
-            model_used="spectral-mfcc-v1",
+            model_used="harmonic-spectral-v2",
+            status_code="no_teacher_speech",
+            reason="No speech activity detected in audio chunk.",
+            teacher_speech_ratio=0.0,
         )
 
-    cos = float(np.dot(probe, ref) / (np.linalg.norm(probe) * np.linalg.norm(ref)))
-    # Map cosine [-1, 1] into calibrated confidence [0, 1]
-    conf = round(max(0.0, min(1.0, (cos + 1.0) / 2.0)), 3)
+    probe = extract_voice_embedding(samples, sample_rate)
+    cos = _cosine_similarity(probe, enrolled_embedding)
+    conf = _calibrated_confidence(cos)
 
-    if conf >= confidence_threshold:
-        return SpeakerVerificationResult("teacher", conf, False, "spectral-mfcc-v1")
-    if conf >= max(0.35, confidence_threshold - 0.16):
-        return SpeakerVerificationResult("uncertain", conf, True, "spectral-mfcc-v1")
-    return SpeakerVerificationResult("other", conf, True, "spectral-mfcc-v1")
+    # Sub-window speaker consistency check for chunks >= 3.0s to catch alternating or overlapping voices
+    overlap_suspected = False
+    teacher_audio_out: np.ndarray | None = None
+    teacher_ratio = 1.0 if conf >= confidence_threshold else 0.0
+
+    win_samples = int(1.8 * sample_rate)
+    hop_samples = int(1.0 * sample_rate)
+    if len(samples) >= int(3.0 * sample_rate) and len(samples) > win_samples:
+        teacher_chunks: list[np.ndarray] = []
+        active_windows = 0
+        matched_windows = 0
+        rejected_windows = 0
+
+        for start in range(0, len(samples) - win_samples + 1, hop_samples):
+            sub = samples[start : start + win_samples]
+            sub_vad = detect_voice_activity(sub, sample_rate)
+            if not sub_vad.has_speech:
+                continue
+            active_windows += 1
+            sub_probe = extract_voice_embedding(sub, sample_rate)
+            sub_conf = _calibrated_confidence(_cosine_similarity(sub_probe, enrolled_embedding))
+            if sub_conf >= confidence_threshold:
+                matched_windows += 1
+                teacher_chunks.append(sub)
+            elif sub_conf < max(0.35, confidence_threshold - 0.14):
+                rejected_windows += 1
+
+        if active_windows >= 2:
+            teacher_ratio = round(matched_windows / float(active_windows), 3)
+            # Case A: Sequential mixed chunk (cleanly separable teacher windows alongside student windows)
+            if matched_windows >= 1 and rejected_windows >= 1 and conf < confidence_threshold:
+                # Teacher spoke clearly in part of the chunk and student in another; gate to verified frames
+                if teacher_ratio >= 0.35 and len(teacher_chunks) >= 1:
+                    teacher_audio_out = np.concatenate(teacher_chunks).astype(np.float32)
+                    gated_probe = extract_voice_embedding(teacher_audio_out, sample_rate)
+                    gated_conf = _calibrated_confidence(_cosine_similarity(gated_probe, enrolled_embedding))
+                    if gated_conf >= confidence_threshold:
+                        return SpeakerVerificationResult(
+                            speaker_label="teacher",
+                            confidence=gated_conf,
+                            is_uncertain=False,
+                            model_used="harmonic-spectral-v2",
+                            status_code="registered_teacher_verified",
+                            reason="Verified teacher speech isolated via speaker-aware time gating.",
+                            overlap_suspected=False,
+                            teacher_speech_ratio=teacher_ratio,
+                            filtered_teacher_samples=teacher_audio_out,
+                        )
+                overlap_suspected = True
+            elif matched_windows == 0 and rejected_windows >= 1:
+                # None of the sub-windows matched the teacher
+                conf = min(conf, max(0.0, confidence_threshold - 0.18))
+                overlap_suspected = False
+            elif matched_windows >= 1 and rejected_windows > matched_windows and conf < confidence_threshold + 0.06:
+                # Sustained foreign speaker intrusion (majority of sub-windows rejected and marginal overall score)
+                overlap_suspected = True
+
+    if conf >= confidence_threshold and not overlap_suspected:
+        return SpeakerVerificationResult(
+            speaker_label="teacher",
+            confidence=conf,
+            is_uncertain=False,
+            model_used="harmonic-spectral-v2",
+            status_code="registered_teacher_verified",
+            reason="Registered teacher voice verified.",
+            overlap_suspected=False,
+            teacher_speech_ratio=teacher_ratio,
+        )
+
+    if overlap_suspected or conf >= max(0.42, confidence_threshold - 0.16):
+        return SpeakerVerificationResult(
+            speaker_label="uncertain",
+            confidence=conf,
+            is_uncertain=True,
+            model_used="harmonic-spectral-v2",
+            status_code="unregistered_voice_ignored",
+            reason=(
+                "Overlapping or mixed speaker audio detected; segment held from automatic transcription."
+                if overlap_suspected
+                else "Speaker confidence below verification threshold; held for teacher awareness."
+            ),
+            overlap_suspected=overlap_suspected,
+            teacher_speech_ratio=teacher_ratio,
+        )
+
+    return SpeakerVerificationResult(
+        speaker_label="other",
+        confidence=conf,
+        is_uncertain=True,
+        model_used="harmonic-spectral-v2",
+        status_code="unregistered_voice_ignored",
+        reason="Unregistered voice detected and excluded from lecture pipeline.",
+        overlap_suspected=False,
+        teacher_speech_ratio=0.0,
+    )

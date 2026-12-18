@@ -147,6 +147,8 @@ class LectureCreate(BaseModel):
     selected_textbook_id: str | None = None
     selected_syllabus_id: str | None = None
     audio_device_id: str = "default"
+    audio_source_mode: Literal["laptop", "external", "wireless_phone"] = "laptop"
+    wireless_pairing_id: str | None = None
     speaker_profile_id: str | None = None
     projector_display_id: str = ""
     ai_provider: Literal["ollama", "gemini", "groq"] = "ollama"
@@ -158,6 +160,11 @@ class LectureCreate(BaseModel):
     voice_confidence_threshold: float = Field(default=0.62, ge=0.1, le=0.95)
     noise_suppression_enabled: bool = True
     ocr_enabled: bool = False
+    require_teacher_approval: bool = False
+    visual_budget_max_cards: int = Field(default=3, ge=1, le=8)
+    confidence_high_threshold: float = Field(default=0.78, ge=0.5, le=0.98)
+    confidence_medium_threshold: float = Field(default=0.52, ge=0.25, le=0.85)
+    manual_speaker_fallback: bool = False
     status: Literal["draft", "live"] = "live"
 
 
@@ -187,6 +194,59 @@ class ContentUpdateRequest(BaseModel):
     visualization: VisualizationBlock | None = None
     comparison_data: ComparisonData | None = None
     layout_hint: str | None = None
+    approval_status: Literal["approved", "pending_review", "rejected"] | None = None
+
+
+class ConceptNodeCreate(BaseModel):
+    unit_id: str | None = None
+    topic_id: str | None = None
+    title: str = Field(..., min_length=2, max_length=260)
+    subtopic: str = ""
+    description: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    textbook_source: str = ""
+    textbook_page: int | None = None
+    coverage_state: Literal["pending", "partial", "covered"] = "pending"
+
+
+class ConceptNodeUpdate(BaseModel):
+    title: str | None = None
+    subtopic: str | None = None
+    description: str | None = None
+    keywords: list[str] | None = None
+    textbook_source: str | None = None
+    textbook_page: int | None = None
+    coverage_state: Literal["pending", "partial", "covered"] | None = None
+    is_teacher_confirmed: bool | None = None
+
+
+class ConceptRelationshipCreate(BaseModel):
+    source_concept_id: str
+    target_concept_id: str
+    relationship_label: str = Field(..., min_length=2, max_length=120)
+    source_kind: Literal["textbook", "lecture"] = "textbook"
+
+
+class ConceptRelationshipReview(BaseModel):
+    approval_status: Literal["approved", "rejected"]
+    relationship_label: str | None = None
+
+
+class AlignmentReviewRequest(BaseModel):
+    action: Literal["confirm", "reject", "correct"]
+    corrected_concept_id: str | None = None
+    target_coverage_state: Literal["pending", "partial", "covered"] | None = None
+
+
+class QuestionConceptMapRequest(BaseModel):
+    concept_id: str
+    is_teacher_verified: bool = True
+
+
+class PracticeQuestionsGenerateRequest(BaseModel):
+    concept_id: str | None = None
+    count: int = Field(default=3, ge=1, le=8)
+    marks: int = Field(default=5, ge=1, le=20)
 
 
 class AIProviderUpdateRequest(BaseModel):

@@ -10,6 +10,10 @@ function ensureMermaidInit() {
     startOnLoad: false,
     securityLevel: 'strict',
     theme: 'base',
+    flowchart: {
+      htmlLabels: false,
+      useMaxWidth: true,
+    },
     themeVariables: {
       primaryColor: '#FFF0F5',
       primaryBorderColor: '#B76E79',
@@ -126,11 +130,16 @@ export async function svgMarkupToPngDataUrl(svgMarkup: string): Promise<string |
     const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(svgBlob);
     const img = new Image();
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Failed to load SVG into Image'));
-      img.src = url;
-    });
+    await Promise.race([
+      new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Failed to load SVG into Image'));
+        img.src = url;
+      }),
+      new Promise<void>((_, reject) =>
+        setTimeout(() => reject(new Error('SVG conversion timeout')), 1500),
+      ),
+    ]);
     const w = Math.max(400, img.naturalWidth || 800);
     const h = Math.max(240, img.naturalHeight || 450);
     const canvas = document.createElement('canvas');

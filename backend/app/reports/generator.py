@@ -12,7 +12,19 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy.orm import Session
 
-from app.database.models import LectureReport, LectureSession, PDFDocument, Subject, Topic, Unit
+from app.database.models import (
+    ConceptNode,
+    ExamQuestion,
+    LectureConceptMapping,
+    LectureReport,
+    LectureSession,
+    PDFDocument,
+    QuestionConceptMapping,
+    Subject,
+    Topic,
+    Unit,
+)
+from app.utils.metrics import compute_latency_summary
 
 
 def build_lecture_report_data(db: Session, session: LectureSession, canonical: dict[str, Any]) -> dict[str, Any]:
@@ -58,6 +70,64 @@ def build_lecture_report_data(db: Session, session: LectureSession, canonical: d
     except Exception:
         day_name = datetime.now().strftime("%A")
 
+    concepts_covered: list[str] = []
+    concepts_partial: list[str] = []
+    concepts_pending: list[str] = []
+    mapped_pyqs: list[dict[str, Any]] = []
+
+    if session.subject_id:
+        concepts = (
+            db.query(ConceptNode)
+            .filter(ConceptNode.subject_id == session.subject_id)
+            .order_by(ConceptNode.order_index.asc())
+            .all()
+        )
+        if concepts:
+            for c in concepts:
+                if c.coverage_state == "covered":
+                    concepts_covered.append(c.title)
+                elif c.coverage_state == "partial":
+                    concepts_partial.append(c.title)
+                else:
+                    concepts_pending.append(c.title)
+            total_c = len(concepts)
+            score_c = len(concepts_covered) + 0.5 * len(concepts_partial)
+            syllabus_progress_pct = round((score_c / total_c) * 100, 1)
+
+            # Collect PYQs mapped to concepts discussed in this lecture
+            lcm_ids = [
+                m.concept_id
+                for m in db.query(LectureConceptMapping)
+                .filter(LectureConceptMapping.session_id == session.id)
+                .all()
+            ]
+            if lcm_ids:
+                q_rows = (
+                    db.query(ExamQuestion, ConceptNode.title)
+                    .join(QuestionConceptMapping, QuestionConceptMapping.question_id == ExamQuestion.id)
+                    .join(ConceptNode, ConceptNode.id == QuestionConceptMapping.concept_id)
+                    .filter(
+                        QuestionConceptMapping.concept_id.in_(lcm_ids),
+                        ExamQuestion.question_origin == "previous_year",
+                    )
+                    .all()
+                )
+                seen_q: set[str] = set()
+                for eq, c_title in q_rows:
+                    if eq.id in seen_q:
+                        continue
+                    seen_q.add(eq.id)
+                    mapped_pyqs.append(
+                        {
+                            "id": eq.id,
+                            "concept": c_title,
+                            "question_text": eq.question_text,
+                            "exam_year": eq.exam_year,
+                            "marks": eq.marks,
+                            "source_reference": eq.source_reference,
+                        }
+                    )
+
     return {
         "session_id": session.id,
         "institution": meta.get("institution_name", ""),
@@ -74,8 +144,13 @@ def build_lecture_report_data(db: Session, session: LectureSession, canonical: d
         "duration_sec": int(session.actual_duration_sec or 0),
         "topics_covered": topics_covered,
         "subtopics_covered": subtopics_covered,
+        "concepts_covered": concepts_covered,
+        "concepts_partial": concepts_partial,
+        "concepts_pending": concepts_pending,
+        "previous_year_questions_mapped": mapped_pyqs,
+        "latency_metrics": compute_latency_summary(db, session.id),
         "syllabus_progress_pct": syllabus_progress_pct,
-        "coverage_note": "Automatically estimated from lecture transcript & syllabus alignment; subject to teacher verification.",
+        "coverage_note": "Computed from SA-PCG evidence-backed concept alignment & syllabus verification.",
         "syllabus_topics": syllabus_topics_status,
         "generated_notes_count": len(sections),
         "notes_status": "generated" if sections else "empty",

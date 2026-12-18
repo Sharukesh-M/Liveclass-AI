@@ -1,8 +1,18 @@
 # LIVECLASS AI
 
-**An Intelligent, Real-Time, Syllabus-Aware Smart Classroom Desktop Application**
+**LIVECLASS AI: A Teacher-Controlled, Syllabus-Aware System for Real-Time Lecture Documentation and Adaptive Concept-Map Visualization Using Textbook-Grounded RAG**
 
-LIVECLASS AI captures authorized classroom lecture audio, prioritizes the teacher's voice, transcribes speech, grounds concepts in uploaded syllabus and textbook PDFs using Hybrid RAG, generates structured educational notes with mathematical formulas and validated diagrams, and projects them onto a classroom board via an **Intelligent Dynamic Layout Engine (IDLE)** — followed by automatic Academic PDF and Institutional Report generation.
+LIVECLASS AI captures authorized classroom lecture audio, prioritizes the teacher's voice, transcribes speech, aligns explanations against a **Syllabus-Anchored Progressive Concept Graph (SA-PCG)**, retrieves verified textbook passages and previous-year examination questions via Hybrid RAG, composes adaptive classroom visuals via **IDLE** with visual-budget control, and exports teacher-approved Academic PDFs and Institutional Reports.
+
+---
+
+## Core Workflow (Teacher-Controlled)
+
+1. **Subject & Graph Setup**: Create a subject, upload Syllabus & Prescribed Textbook PDFs, review extracted units/topics, and build the initial **SA-PCG** (`ConceptNode` + `ConceptRelationship`).
+2. **Question Bank Setup**: Upload Previous-Year Question Paper PDFs (preserving verbatim wording, marks, year, and page references) and map them to syllabus concepts. AI-generated practice questions remain strictly separated (`ai_practice`) and require teacher approval.
+3. **Lecture Configuration**: Select subject/unit/topic, audio input source (**Laptop Microphone**, **External Microphone**, or **Wireless Phone Microphone** via local Wi-Fi QR pairing + WebRTC), registered teacher voice profile (with SNR/voiced-duration quality validation), AI provider, confidence thresholds, and projector visual budget.
+4. **Live Classroom, Voice Gate & Board Switching**: Capture 10s overlapping audio chunks (from laptop/external mic or authenticated Android phone WebRTC stream), gate speech strictly to the enrolled teacher voice (`Registered teacher verified` vs `Unregistered voice ignored` / `Voice verification unavailable`), switch mics cleanly, switch boards live (`Prev`/`Next`/direct board tabs synchronized with the external projector), and approve/edit notes.
+5. **Completion & Separate Exports**: Download **Lecture Review** (academic notes + references + mapped PYQs PDF) and **Download Visualizations** independently (individual high-resolution board PNGs or multi-page landscape presentation PDF), alongside CSV/PDF institutional reports with latency metrics (`p50`/`p95`).
 
 ---
 
@@ -13,29 +23,30 @@ LIVECLASS-AI/
 ├── desktop/                 # Electron + React + TypeScript + Vite + Tailwind + Framer Motion
 │   ├── electron/            # Main process, preload IPC, multi-display ProjectorDisplayManager
 │   └── src/
-│       ├── components/      # Design system UI, KaTeX FormulaRenderer, Mermaid/Graphviz DiagramRenderer
-│       ├── layouts/idle/    # Deterministic Intelligent Dynamic Layout Engine (10 templates + composer)
-│       ├── pages/           # All 10 desktop views (Dashboard, New Lecture, Live Classroom, etc.)
+│       ├── components/      # Design system UI, ConceptGraphPanel, KaTeX, Mermaid/Graphviz
+│       ├── layouts/idle/    # Deterministic IDLE (10 templates, Visual Budget, Board Composer)
+│       ├── pages/           # Dashboard, New Lecture, Live Classroom, Subjects, Library, History, Docs, Reports, Settings, Help
 │       ├── projector/       # Isolated distraction-free Classroom Projector Board
 │       ├── hooks/           # WebSocket client + 10s overlapping WAV recorder
 │       └── services/        # Typed REST API client
 ├── backend/                 # Python + FastAPI + WebSockets + SQLAlchemy + Pydantic + ReportLab
 │   ├── app/
-│   │   ├── api/             # REST routers (subjects, audio, lectures, documents, settings, dashboard)
+│   │   ├── api/             # REST routers (subjects, sapcg, audio, lectures, documents, settings, dashboard)
+│   │   ├── sapcg/           # Pre-class graph builder, confidence alignment, PYQ extractor & mapper
 │   │   ├── audio/           # Noise suppression, VAD, 10s overlapping chunk buffer
-│   │   ├── speaker/         # Consent-based teacher voice enrollment & verification
+│   │   ├── speaker/         # Quality-validated teacher voiceprint enrollment & strict verification gate
 │   │   ├── stt/             # Faster-Whisper integration & chunk boundary deduplication
 │   │   ├── rag/             # PyMuPDF extraction + Hybrid BM25 / Vector RAG + Reranking
 │   │   ├── llm/             # Unified LLM Manager (Ollama, Gemini, Groq) + JSON validation/repair
 │   │   ├── prompts/         # Modular system/role/safety/formatting prompts
 │   │   ├── lecture/         # Topic continuity, 4-level memory, canonical LectureDocument builder
 │   │   ├── diagrams/        # Mermaid & Graphviz DOT validators
-│   │   ├── pdf/             # ReportLab Academic Lecture PDF generator
-│   │   ├── reports/         # Institutional Lecture Report (PDF + CSV + ERP webhook)
+│   │   ├── pdf/             # ReportLab Lecture Review PDF & Landscape Visualizations PDF generators
+│   │   ├── reports/         # Institutional Lecture Report (PDF + CSV + ERP webhook + latency)
 │   │   ├── ocr/             # Optional frame-diff slide OCR (OpenCV + PaddleOCR)
-│   │   ├── database/        # SQLAlchemy 2.0 models (SQLite local default / PostgreSQL ready)
+│   │   ├── database/        # SQLAlchemy 2.0 models (33 tables + safe column migrations)
 │   │   └── security/        # Fernet API key vault, secret redaction logs, upload validation
-│   └── tests/               # Pytest unit & end-to-end tests
+│   └── tests/               # Pytest unit, SA-PCG, migration & end-to-end tests
 ├── storage/                 # Textbooks, sessions, generated PDFs, reports, backups, models
 ├── scripts/                 # Dev runner & Windows PyInstaller backend bundler
 └── docs/                    # Feature status & architecture documentation

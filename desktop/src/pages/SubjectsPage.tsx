@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, FileUp, FolderPlus, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, FileUp, FolderPlus, GitBranch, HelpCircle, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   ConfirmationDialog,
   EmptyState,
@@ -12,9 +12,10 @@ import {
   StatusBadge,
   UploadZone,
 } from '@/components/ui/DesignSystem';
+import { ConceptGraphPanel } from '@/components/visuals/ConceptGraphPanel';
 import { useToast } from '@/components/ui/ToastContext';
 import { api } from '@/services/api';
-import type { SubjectItem } from '@/types/liveclass';
+import type { SubjectConceptGraph, SubjectItem, SubjectQuestionsResponse } from '@/types/liveclass';
 
 interface SubjectsPageProps {
   initialSubjectId?: string | null;
@@ -47,9 +48,27 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
   const [topicTitle, setTopicTitle] = useState('');
 
   // Quick upload inside subject
-  const [uploadType, setUploadType] = useState<'syllabus' | 'textbook' | 'notes' | 'reference'>('textbook');
+  const [uploadType, setUploadType] = useState<'syllabus' | 'textbook' | 'notes' | 'reference' | 'question_paper'>('textbook');
   const [uploadChapter, setUploadChapter] = useState('');
+  const [uploadYear, setUploadYear] = useState('');
   const [uploading, setUploading] = useState(false);
+
+  // SA-PCG Concept Graph & Question Bank
+  const [conceptGraph, setConceptGraph] = useState<SubjectConceptGraph | null>(null);
+  const [questionBank, setQuestionBank] = useState<SubjectQuestionsResponse | null>(null);
+  const [conceptModalOpen, setConceptModalOpen] = useState(false);
+  const [newConcept, setNewConcept] = useState({ title: '', subtopic: '', description: '', textbook_page: '' });
+  const [generatingPractice, setGeneratingPractice] = useState(false);
+
+  const loadSubjectIntelligence = async (sid: string) => {
+    try {
+      const [g, qb] = await Promise.all([api.getConceptGraph(sid), api.listSubjectQuestions(sid)]);
+      setConceptGraph(g);
+      setQuestionBank(qb);
+    } catch {
+      // ignore if empty
+    }
+  };
 
   const loadSubjects = async (preferId?: string) => {
     setLoading(true);
@@ -71,6 +90,12 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
   useEffect(() => {
     loadSubjects(initialSubjectId || undefined);
   }, [initialSubjectId]);
+
+  useEffect(() => {
+    if (selectedId) {
+      loadSubjectIntelligence(selectedId);
+    }
+  }, [selectedId]);
 
   const selected = subjects.find((s) => s.id === selectedId) || null;
   const filtered = subjects.filter(
@@ -138,6 +163,7 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
       fd.append('file', file);
       fd.append('doc_type', uploadType);
       fd.append('chapter', uploadChapter);
+      fd.append('exam_year', uploadYear);
       fd.append('title', file.name.replace(/\.pdf$/i, ''));
       const res = await api.uploadSubjectDocument(selected.id, fd);
       notify(
@@ -146,7 +172,9 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
         `${res.title} · ${res.page_count} pages, ${res.chunk_count} searchable chunks.`,
       );
       setUploadChapter('');
+      setUploadYear('');
       await loadSubjects(selected.id);
+      await loadSubjectIntelligence(selected.id);
     } catch (err) {
       notify('error', 'PDF Upload Failed', err instanceof Error ? err.message : '');
     } finally {
@@ -327,18 +355,29 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
                       onChange={(e) => setUploadType(e.target.value as typeof uploadType)}
                       className="rounded-xl border border-brand-teaRose bg-white px-3 py-1.5 text-xs"
                     >
-                      <option value="textbook">Textbook</option>
+                      <option value="textbook">Prescribed Textbook</option>
                       <option value="syllabus">Syllabus</option>
+                      <option value="question_paper">Previous-Year Question Paper</option>
                       <option value="notes">Lecture Notes</option>
                       <option value="reference">Reference Material</option>
                     </select>
-                    <input
-                      type="text"
-                      value={uploadChapter}
-                      onChange={(e) => setUploadChapter(e.target.value)}
-                      placeholder="Chapter (optional)"
-                      className="rounded-xl border border-brand-teaRose px-3 py-1.5 text-xs"
-                    />
+                    {uploadType === 'question_paper' ? (
+                      <input
+                        type="text"
+                        value={uploadYear}
+                        onChange={(e) => setUploadYear(e.target.value)}
+                        placeholder="Exam Year (e.g. 2024)"
+                        className="rounded-xl border border-brand-teaRose px-3 py-1.5 text-xs"
+                      />
+                    ) : (
+                      <input
+                        type="text"
+                        value={uploadChapter}
+                        onChange={(e) => setUploadChapter(e.target.value)}
+                        placeholder="Chapter (optional)"
+                        className="rounded-xl border border-brand-teaRose px-3 py-1.5 text-xs"
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -380,6 +419,170 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
                     ))}
                   </div>
                 )}
+              </div>
+
+              {/* SA-PCG Concept Graph Builder & Preview */}
+              <div className="rounded-2xl border border-brand-teaRose/70 bg-white p-6 shadow-card space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-ink-primary flex items-center gap-2">
+                      <GitBranch className="h-4 w-4 text-brand-roseGold" />
+                      Pre-Class Syllabus Concept Graph (SA-PCG)
+                    </h3>
+                    <p className="text-xs text-ink-secondary">
+                      Extracts syllabus &amp; textbook concepts with verified page anchors. Click a concept to inspect or edit coverage.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <SecondaryButton
+                      onClick={() => setConceptModalOpen(true)}
+                      className="px-3 py-1.5 text-xs"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add Concept
+                    </SecondaryButton>
+                    <PrimaryButton
+                      onClick={async () => {
+                        const built = await api.buildConceptGraph(selected.id);
+                        setConceptGraph(built);
+                        notify('success', 'Concept Graph Built', `${built.total_concepts} concepts anchored.`);
+                      }}
+                      className="px-3 py-1.5 text-xs"
+                    >
+                      Build / Refresh Graph
+                    </PrimaryButton>
+                  </div>
+                </div>
+
+                <ConceptGraphPanel
+                  graph={conceptGraph}
+                  maxVisibleNodes={8}
+                  onChangeConceptState={async (cid, st) => {
+                    const updated = await api.updateConceptNode(cid, {
+                      coverage_state: st,
+                      is_teacher_confirmed: true,
+                    });
+                    setConceptGraph(updated);
+                    await loadSubjects(selected.id);
+                  }}
+                />
+              </div>
+
+              {/* Question Bank: Strict Separation of Actual PYQs vs AI Practice */}
+              <div className="rounded-2xl border border-brand-teaRose/70 bg-white p-6 shadow-card space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-ink-primary flex items-center gap-2">
+                      <HelpCircle className="h-4 w-4 text-brand-roseGold" />
+                      Examination Question Bank &amp; Concept Mapping
+                    </h3>
+                    <p className="text-xs text-ink-secondary">
+                      Actual Previous-Year Questions (from uploaded papers) are strictly separated from AI-Generated Practice Questions.
+                    </p>
+                  </div>
+                  <SecondaryButton
+                    disabled={generatingPractice}
+                    onClick={async () => {
+                      setGeneratingPractice(true);
+                      try {
+                        await api.generatePracticeQuestions(selected.id, { count: 3, marks: 5 });
+                        await loadSubjectIntelligence(selected.id);
+                        notify('success', 'Practice Questions Drafted', 'Review and approve them below.');
+                      } catch (err) {
+                        notify('error', 'Practice Generation Failed', err instanceof Error ? err.message : '');
+                      } finally {
+                        setGeneratingPractice(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 text-xs"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-brand-beige" />
+                    {generatingPractice ? 'Drafting...' : 'Draft AI Practice Qs'}
+                  </SecondaryButton>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {/* Actual Previous-Year Questions */}
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/35 p-4 space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-emerald-800">
+                      Actual Previous-Year Questions ({questionBank?.previous_year_questions.length || 0})
+                    </div>
+                    {!questionBank || questionBank.previous_year_questions.length === 0 ? (
+                      <p className="text-xs text-ink-muted">
+                        Upload a Previous-Year Question Paper PDF above to extract and map real exam questions.
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-64 overflow-y-auto">
+                        {questionBank.previous_year_questions.map((q) => (
+                          <div key={q.id} className="rounded-lg bg-white p-2.5 text-xs border border-emerald-200/80 space-y-1.5">
+                            <div className="font-medium text-ink-primary">{q.question_text}</div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+                              <span>
+                                {q.exam_year || 'PYQ'} {q.marks ? `· ${q.marks}m` : ''}{' '}
+                                {q.page_number ? `· p.${q.page_number}` : ''}
+                              </span>
+                              {conceptGraph && conceptGraph.nodes.length > 0 && (
+                                <select
+                                  value={q.concepts?.[0]?.concept_id || ''}
+                                  onChange={async (e) => {
+                                    if (!e.target.value) return;
+                                    await api.remapQuestion(q.id, e.target.value);
+                                    await loadSubjectIntelligence(selected.id);
+                                    notify('success', 'Mapping Saved', 'Question mapped to concept.');
+                                  }}
+                                  className="rounded border border-brand-teaRose px-1.5 py-0.5 text-[11px]"
+                                >
+                                  <option value="">Map to concept...</option>
+                                  {conceptGraph.nodes.map((cn) => (
+                                    <option key={cn.id} value={cn.id}>
+                                      {cn.title}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* AI-Generated Practice Questions */}
+                  <div className="rounded-xl border border-brand-beige/70 bg-amber-50/35 p-4 space-y-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                      AI-Generated Practice Questions ({questionBank?.ai_practice_questions.length || 0})
+                    </div>
+                    {!questionBank || questionBank.ai_practice_questions.length === 0 ? (
+                      <p className="text-xs text-ink-muted">
+                        Click "Draft AI Practice Qs" to create textbook-grounded practice questions for teacher review.
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-64 overflow-y-auto">
+                        {questionBank.ai_practice_questions.map((q) => (
+                          <div key={q.id} className="rounded-lg bg-white p-2.5 text-xs border border-brand-beige/60 space-y-1.5">
+                            <div className="font-medium text-ink-primary">{q.question_text}</div>
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-ink-muted">{q.source_reference}</span>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await api.approveQuestion(q.id, !q.teacher_approved);
+                                  await loadSubjectIntelligence(selected.id);
+                                }}
+                                className={`rounded-full px-2 py-0.5 font-semibold border ${
+                                  q.teacher_approved
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-brand-blush text-brand-roseGold border-brand-teaRose'
+                                }`}
+                              >
+                                {q.teacher_approved ? 'Teacher Approved' : 'Approve Practice Q'}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -517,6 +720,72 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
               Cancel
             </SecondaryButton>
             <PrimaryButton type="submit">Add Topic</PrimaryButton>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={conceptModalOpen} title="Add Syllabus Concept Node" onClose={() => setConceptModalOpen(false)}>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!selected || !newConcept.title.trim()) return;
+            const updated = await api.createConceptNode(selected.id, {
+              title: newConcept.title.trim(),
+              subtopic: newConcept.subtopic.trim(),
+              description: newConcept.description.trim(),
+              textbook_page: newConcept.textbook_page ? Number(newConcept.textbook_page) : null,
+            });
+            setConceptGraph(updated);
+            setNewConcept({ title: '', subtopic: '', description: '', textbook_page: '' });
+            setConceptModalOpen(false);
+            notify('success', 'Concept Added', 'SA-PCG updated.');
+          }}
+          className="space-y-3"
+        >
+          <div>
+            <label className="text-xs font-medium text-ink-secondary">Concept Title *</label>
+            <input
+              required
+              value={newConcept.title}
+              onChange={(e) => setNewConcept({ ...newConcept, title: e.target.value })}
+              placeholder="e.g. Lemmatization vs Stemming"
+              className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium text-ink-secondary">Subtopic / Unit</label>
+              <input
+                value={newConcept.subtopic}
+                onChange={(e) => setNewConcept({ ...newConcept, subtopic: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-ink-secondary">Textbook Page #</label>
+              <input
+                type="number"
+                min={1}
+                value={newConcept.textbook_page}
+                onChange={(e) => setNewConcept({ ...newConcept, textbook_page: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="text-xs font-medium text-ink-secondary">Description</label>
+            <textarea
+              rows={2}
+              value={newConcept.description}
+              onChange={(e) => setNewConcept({ ...newConcept, description: e.target.value })}
+              className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <SecondaryButton type="button" onClick={() => setConceptModalOpen(false)}>
+              Cancel
+            </SecondaryButton>
+            <PrimaryButton type="submit">Add Concept</PrimaryButton>
           </div>
         </form>
       </Modal>

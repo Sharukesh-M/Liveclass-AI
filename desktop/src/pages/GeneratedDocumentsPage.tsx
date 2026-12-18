@@ -77,7 +77,7 @@ export const GeneratedDocumentsPage: React.FC = () => {
               <DocumentCard
                 key={doc.id}
                 title={doc.title}
-                subtitle={`${doc.lecture_title} · ${doc.teacher_name}`}
+                subtitle={`${doc.doc_kind === 'visualizations' ? 'Visualizations PDF' : 'Lecture Review PDF'} · ${doc.lecture_title} · ${doc.teacher_name}`}
                 pageCount={doc.page_count}
                 date={doc.created_at}
                 onPreview={() => setPreviewDoc(doc)}
@@ -109,7 +109,9 @@ export const GeneratedDocumentsPage: React.FC = () => {
                       className="text-xs py-1.5"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Export / Save PDF
+                      {previewDoc.doc_kind === 'visualizations'
+                        ? 'Download Visualizations'
+                        : 'Download Lecture Review'}
                     </SecondaryButton>
                   </div>
                 </div>

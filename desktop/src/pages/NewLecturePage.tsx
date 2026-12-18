@@ -5,12 +5,14 @@ import {
   Check,
   Cpu,
   GraduationCap,
+  Laptop,
   Mic,
   Monitor,
   Play,
   Plus,
   Save,
   ShieldCheck,
+  Smartphone,
   Volume2,
 } from 'lucide-react';
 import {
@@ -21,12 +23,15 @@ import {
   StatusBadge,
   UploadZone,
 } from '@/components/ui/DesignSystem';
+import { WirelessMicPairingPanel } from '@/components/audio/WirelessMicPairingPanel';
 import { useToast } from '@/components/ui/ToastContext';
 import { useWavRecorder } from '@/hooks/useWavRecorder';
+import { useWirelessMicHost } from '@/hooks/useWirelessMicHost';
 import { api } from '@/services/api';
 import type {
   AIProviderConfigItem,
   AudioDeviceItem,
+  AudioSourceMode,
   DisplayInfo,
   PageId,
   SubjectItem,
@@ -53,6 +58,7 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
 }) => {
   const { notify } = useToast();
   const recorder = useWavRecorder();
+  const wirelessHost = useWirelessMicHost();
   const [step, setStep] = useState(1);
 
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
@@ -79,6 +85,7 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
     selected_textbook_id: '',
     selected_syllabus_id: '',
     audio_device_id: 'default',
+    audio_source_mode: 'laptop' as AudioSourceMode,
     speaker_profile_id: '',
     projector_display_id: '',
     ai_provider: 'ollama' as 'ollama' | 'gemini' | 'groq',
@@ -89,6 +96,10 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
     voice_confidence_threshold: 0.62,
     noise_suppression_enabled: true,
     ocr_enabled: false,
+    require_teacher_approval: false,
+    visual_budget_max_cards: 3,
+    confidence_high_threshold: 0.78,
+    confidence_medium_threshold: 0.52,
     open_projector_on_start: true,
     pdf_page_size: 'A4',
   });
@@ -171,7 +182,14 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
     setTestingMic(true);
     setMicResult(null);
     try {
-      const wav = await recorder.recordOneShot(2500);
+      let sampleStream: MediaStream | null = null;
+      if (form.audio_source_mode === 'wireless_phone') {
+        if (!wirelessHost.remoteStream) {
+          throw new Error('Connect your Android phone and tap "Start Microphone" on the phone before testing.');
+        }
+        sampleStream = wirelessHost.remoteStream;
+      }
+      const wav = await recorder.recordOneShot(2500, sampleStream);
       const res = await api.testMicrophone(wav);
       setMicResult({ snr_db: res.snr_db, has_speech: res.has_speech });
       notify(
@@ -186,7 +204,7 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
     }
   };
 
-  const handleEnrollVoice = async () => {
+  const handleEnrollVoice = async (reenrollExisting = false) => {
     if (!voiceConsent) {
       notify('error', 'Consent Required', 'Please confirm teacher voice recording consent first.');
       return;
@@ -197,12 +215,26 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
     }
     setEnrolling(true);
     try {
-      const wav = await recorder.recordOneShot(4000);
-      const created = await api.enrollVoiceProfile(form.teacher_name.trim(), true, wav);
+      let sampleStream: MediaStream | null = null;
+      if (form.audio_source_mode === 'wireless_phone') {
+        if (!wirelessHost.remoteStream) {
+          throw new Error('Connect your Android phone and tap "Start Microphone" on the phone before enrolling.');
+        }
+        sampleStream = wirelessHost.remoteStream;
+      }
+      const wav = await recorder.recordOneShot(4000, sampleStream);
+      const saved =
+        reenrollExisting && form.speaker_profile_id
+          ? await api.reenrollVoiceProfile(form.speaker_profile_id, true, wav, form.teacher_name.trim())
+          : await api.enrollVoiceProfile(form.teacher_name.trim(), true, wav);
       const updated = await api.listVoiceProfiles();
       setProfiles(updated);
-      setForm((prev) => ({ ...prev, speaker_profile_id: created.id }));
-      notify('success', 'Teacher Voice Enrolled', `Profile saved for ${created.teacher_name}`);
+      setForm((prev) => ({ ...prev, speaker_profile_id: saved.id }));
+      notify(
+        'success',
+        reenrollExisting ? 'Teacher Voice Updated' : 'Teacher Voice Enrolled',
+        `Saved ${saved.teacher_name} (SNR ${saved.enrollment_snr_db ?? '-'} dB, voiced ${saved.voiced_duration_sec ?? saved.sample_duration_sec}s)`,
+      );
     } catch (err) {
       notify('error', 'Voice Enrollment Failed', err instanceof Error ? err.message : '');
     } finally {
@@ -243,6 +275,11 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
         selected_textbook_id: form.selected_textbook_id || null,
         selected_syllabus_id: form.selected_syllabus_id || null,
         audio_device_id: form.audio_device_id,
+        audio_source_mode: form.audio_source_mode,
+        wireless_pairing_id:
+          form.audio_source_mode === 'wireless_phone' && wirelessHost.pairing
+            ? wirelessHost.pairing.pairing_id
+            : null,
         speaker_profile_id: form.speaker_profile_id || null,
         projector_display_id: form.projector_display_id,
         ai_provider: form.ai_provider,
@@ -254,6 +291,10 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
         voice_confidence_threshold: form.voice_confidence_threshold,
         noise_suppression_enabled: form.noise_suppression_enabled,
         ocr_enabled: form.ocr_enabled,
+        require_teacher_approval: form.require_teacher_approval,
+        visual_budget_max_cards: form.visual_budget_max_cards,
+        confidence_high_threshold: form.confidence_high_threshold,
+        confidence_medium_threshold: form.confidence_medium_threshold,
         status: mode,
       });
 
@@ -526,21 +567,101 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
         {step === 3 && (
           <div className="space-y-5">
             <h3 className="font-display text-lg font-bold text-ink-primary">Step 3 · Audio &amp; Teacher Voice Verification</h3>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label className="text-xs font-medium text-ink-secondary">Microphone / Input Device</label>
-                <select
-                  value={form.audio_device_id}
-                  onChange={(e) => setForm({ ...form, audio_device_id: e.target.value })}
-                  className="mt-1 w-full rounded-xl border border-brand-teaRose bg-white px-3 py-2 text-sm"
-                >
-                  {devices.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.hostapi})
-                    </option>
-                  ))}
-                </select>
+
+            {/* 3 Audio Source Options: Laptop / External / Wireless Phone */}
+            <div>
+              <label className="text-xs font-medium text-ink-secondary mb-2 block">Audio Input Source</label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {[
+                  {
+                    id: 'laptop' as AudioSourceMode,
+                    title: 'Laptop Microphone',
+                    desc: 'Built-in classroom laptop mic',
+                    Icon: Laptop,
+                  },
+                  {
+                    id: 'external' as AudioSourceMode,
+                    title: 'External Microphone',
+                    desc: 'USB, collar, or room system input',
+                    Icon: Mic,
+                  },
+                  {
+                    id: 'wireless_phone' as AudioSourceMode,
+                    title: 'Wireless Phone Microphone',
+                    desc: 'Android phone over local Wi-Fi (WebRTC)',
+                    Icon: Smartphone,
+                  },
+                ].map((opt) => {
+                  const Icon = opt.Icon;
+                  const active = form.audio_source_mode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={async () => {
+                        setForm({ ...form, audio_source_mode: opt.id });
+                        if (opt.id === 'wireless_phone' && !wirelessHost.pairing) {
+                          try {
+                            await wirelessHost.createPairing(null, form.title || 'New Lecture');
+                          } catch (err) {
+                            notify('error', 'Wireless Pairing Error', err instanceof Error ? err.message : '');
+                          }
+                        }
+                      }}
+                      className={`rounded-2xl border p-3.5 text-left transition-all ${
+                        active
+                          ? 'border-brand-roseGold bg-brand-blush/60 shadow-card'
+                          : 'border-brand-teaRose/70 bg-white hover:bg-brand-blush/25'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 font-display text-sm font-bold text-ink-primary">
+                        <Icon className="h-4 w-4 text-brand-roseGold" />
+                        {opt.title}
+                      </div>
+                      <div className="mt-1 text-xs text-ink-secondary">{opt.desc}</div>
+                    </button>
+                  );
+                })}
               </div>
+            </div>
+
+            {form.audio_source_mode === 'wireless_phone' && (
+              <WirelessMicPairingPanel
+                pairing={wirelessHost.pairing}
+                creating={wirelessHost.creating}
+                hasWebRTCStream={Boolean(wirelessHost.remoteStream)}
+                onGeneratePairing={() => wirelessHost.createPairing(null, form.title || 'New Lecture')}
+                onDisconnectPhone={() => wirelessHost.disconnectPhone()}
+                onFallbackToLaptop={() => setForm({ ...form, audio_source_mode: 'laptop' })}
+              />
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {form.audio_source_mode !== 'wireless_phone' ? (
+                <div>
+                  <label className="text-xs font-medium text-ink-secondary">
+                    {form.audio_source_mode === 'external' ? 'External / System Input Device' : 'Laptop Input Device'}
+                  </label>
+                  <select
+                    value={form.audio_device_id}
+                    onChange={(e) => setForm({ ...form, audio_device_id: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-brand-teaRose bg-white px-3 py-2 text-sm"
+                  >
+                    {devices.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.hostapi})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-brand-teaRose/60 bg-brand-blush/25 px-3.5 py-2.5 text-xs text-ink-secondary flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-brand-roseGold shrink-0" />
+                  <span>
+                    Wireless phone audio passes through the exact same Registered Teacher Verification gate.
+                  </span>
+                </div>
+              )}
               <div>
                 <label className="text-xs font-medium text-ink-secondary">Language</label>
                 <select
@@ -594,14 +715,23 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
                   onChange={(e) => setForm({ ...form, speaker_profile_id: e.target.value })}
                   className="rounded-xl border border-brand-teaRose bg-white px-3 py-1.5 text-xs"
                 >
-                  <option value="">No enrolled profile (mark uncertain if filtered)</option>
+                  <option value="">No enrolled profile selected (automatic STT will pause)</option>
                   {profiles.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.teacher_name} ({p.sample_duration_sec}s)
+                      {p.teacher_name} ({p.voiced_duration_sec ?? p.sample_duration_sec}s · SNR {p.enrollment_snr_db ?? '-'}dB)
                     </option>
                   ))}
                 </select>
               </div>
+
+              {form.teacher_voice_filtering && !form.speaker_profile_id && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+                  <span>
+                    Teacher-only verification is active. Record or select your voice profile so student and background voices are excluded cleanly.
+                  </span>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-brand-teaRose/40 pt-3">
                 <label className="flex items-center gap-2 text-xs text-ink-secondary">
@@ -611,16 +741,28 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
                     onChange={(e) => setVoiceConsent(e.target.checked)}
                     className="accent-brand-roseGold"
                   />
-                  I consent to storing my local speaker embedding for classroom voice prioritization.
+                  I consent to storing my local speaker embedding (no raw voice recordings stored).
                 </label>
-                <SecondaryButton
-                  type="button"
-                  onClick={handleEnrollVoice}
-                  disabled={enrolling || testingMic}
-                  className="text-xs py-1.5"
-                >
-                  {enrolling ? 'Recording 4s Sample...' : 'Record & Enroll Voice (4s)'}
-                </SecondaryButton>
+                <div className="flex flex-wrap items-center gap-2">
+                  {form.speaker_profile_id && (
+                    <SecondaryButton
+                      type="button"
+                      onClick={() => handleEnrollVoice(true)}
+                      disabled={enrolling || testingMic}
+                      className="text-xs py-1.5"
+                    >
+                      {enrolling ? 'Recording 4s...' : 'Re-enroll Selected'}
+                    </SecondaryButton>
+                  )}
+                  <SecondaryButton
+                    type="button"
+                    onClick={() => handleEnrollVoice(false)}
+                    disabled={enrolling || testingMic}
+                    className="text-xs py-1.5"
+                  >
+                    {enrolling ? 'Recording 4s Sample...' : 'Record & Enroll New Voice (4s)'}
+                  </SecondaryButton>
+                </div>
               </div>
             </div>
 
@@ -762,6 +904,64 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
               />
               <span>Automatically open dedicated Projector Board window when lecture starts</span>
             </label>
+
+            <div className="rounded-xl border border-brand-teaRose/70 p-4 space-y-3">
+              <div className="text-sm font-semibold text-ink-primary">
+                SA-PCG Teacher Control &amp; Projector Visual Budget
+              </div>
+              <label className="flex items-center gap-2.5 text-xs text-ink-secondary">
+                <input
+                  type="checkbox"
+                  checked={form.require_teacher_approval}
+                  onChange={(e) => setForm({ ...form, require_teacher_approval: e.target.checked })}
+                  className="accent-brand-roseGold h-4 w-4"
+                />
+                Require explicit teacher approval before projecting AI-generated notes or applying concept-graph updates
+              </label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 pt-1">
+                <div>
+                  <label className="text-xs text-ink-secondary">Projector Visual Budget (Max Cards)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={form.visual_budget_max_cards}
+                    onChange={(e) =>
+                      setForm({ ...form, visual_budget_max_cards: Number(e.target.value) || 3 })
+                    }
+                    className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-ink-secondary">High Confidence Threshold</label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={0.98}
+                    step={0.02}
+                    value={form.confidence_high_threshold}
+                    onChange={(e) =>
+                      setForm({ ...form, confidence_high_threshold: Number(e.target.value) || 0.78 })
+                    }
+                    className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-ink-secondary">Medium Confidence Threshold</label>
+                  <input
+                    type="number"
+                    min={0.25}
+                    max={0.85}
+                    step={0.02}
+                    value={form.confidence_medium_threshold}
+                    onChange={(e) =>
+                      setForm({ ...form, confidence_medium_threshold: Number(e.target.value) || 0.52 })
+                    }
+                    className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         )}
       </div>

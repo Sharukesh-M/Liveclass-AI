@@ -128,6 +128,98 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         />
       </div>
 
+      {/* SA-PCG Syllabus Coverage & Question Bank Overview */}
+      {(data.concept_overview || data.question_bank_overview) && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {data.concept_overview && (
+            <section className="rounded-2xl border border-brand-teaRose/60 bg-white p-5 shadow-card lg:col-span-8">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h3 className="font-display text-base font-bold text-ink-primary">
+                  Syllabus Concept Coverage (SA-PCG)
+                </h3>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700 border border-emerald-200">
+                    {data.concept_overview.covered} Covered
+                  </span>
+                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800 border border-amber-200">
+                    {data.concept_overview.partial} Partial
+                  </span>
+                  <span className="rounded-full bg-gray-100 px-2.5 py-0.5 font-medium text-ink-secondary border border-gray-200">
+                    {data.concept_overview.pending} Pending
+                  </span>
+                </div>
+              </div>
+              {data.concept_overview.total === 0 ? (
+                <p className="text-xs text-ink-muted">
+                  Build a Concept Graph inside any Subject to track pending and partially covered concepts.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+                  <div className="rounded-xl border border-amber-200/70 bg-amber-50/40 p-3">
+                    <div className="font-semibold text-amber-900 mb-1.5">Partially Covered Concepts</div>
+                    {data.concept_overview.partial_list.length === 0 ? (
+                      <p className="text-ink-muted">None partially covered.</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {data.concept_overview.partial_list.map((c) => (
+                          <li key={c.id} className="truncate text-ink-primary">
+                            • {c.title} {c.textbook_page ? `(p.${c.textbook_page})` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="rounded-xl border border-brand-teaRose/60 bg-brand-blush/30 p-3">
+                    <div className="font-semibold text-brand-roseGold mb-1.5">Next Pending Concepts</div>
+                    {data.concept_overview.pending_list.length === 0 ? (
+                      <p className="text-ink-muted">All mapped concepts covered.</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {data.concept_overview.pending_list.map((c) => (
+                          <li key={c.id} className="truncate text-ink-primary">
+                            • {c.title} {c.textbook_page ? `(p.${c.textbook_page})` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {data.question_bank_overview && (
+            <section className="rounded-2xl border border-brand-teaRose/60 bg-white p-5 shadow-card lg:col-span-4 flex flex-col justify-between">
+              <div>
+                <h3 className="font-display text-base font-bold text-ink-primary mb-2">
+                  Question Bank Overview
+                </h3>
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between rounded-xl bg-brand-blush/40 px-3 py-2">
+                    <span className="text-ink-secondary">Uploaded Question Papers</span>
+                    <span className="font-bold text-ink-primary">{data.question_bank_overview.papers_count}</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl bg-emerald-50/70 px-3 py-2">
+                    <span className="text-emerald-900">Actual Previous-Year Qs</span>
+                    <span className="font-bold text-emerald-800">{data.question_bank_overview.previous_year_count}</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl bg-amber-50/70 px-3 py-2">
+                    <span className="text-amber-900">AI Practice Questions</span>
+                    <span className="font-bold text-amber-800">{data.question_bank_overview.ai_practice_count}</span>
+                  </div>
+                </div>
+              </div>
+              <SecondaryButton
+                onClick={() => onNavigate('subjects')}
+                className="mt-3 w-full text-xs py-1.5"
+              >
+                Manage Question Bank
+              </SecondaryButton>
+            </section>
+          )}
+        </div>
+      )}
+
       {/* Main 2-Column Workspace */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Left 8 Cols: Recent Lectures + My Subjects */}

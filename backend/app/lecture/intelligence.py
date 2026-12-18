@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections import Counter
 from typing import Any
 
@@ -8,12 +9,16 @@ from sqlalchemy.orm import Session
 
 from app.api.schemas import StructuredContentPayload
 from app.database.models import (
+    ConceptAlignmentEvidence,
+    ConceptNode,
     Diagram,
+    ExamQuestion,
     Formula,
     GeneratedContent,
     LectureDocument,
     LectureSession,
     LectureTopic,
+    QuestionConceptMapping,
     Reference,
     Subject,
     Topic,
@@ -25,7 +30,11 @@ from app.llm.provider_manager import llm_manager
 from app.memory.session_cache import session_cache
 from app.prompts.manager import build_lecture_generation_prompt
 from app.rag.hybrid_rag import hybrid_rag
+from app.sapcg.alignment import align_transcript_to_concept_graph
+from app.sapcg.graph_builder import serialize_subject_concept_graph
 from app.utils.logger import get_logger
+from app.utils.metrics import record_latency
+from app.utils.text import extract_keywords
 from app.websocket.manager import ws_manager
 
 logger = get_logger("lecture.intelligence")
@@ -131,6 +140,8 @@ def rebuild_canonical_document(db: Session, session: LectureSession) -> dict[str
             "confidence": c.confidence,
             "timestamp": c.timestamp_sec,
             "layout_hint": c.layout_hint,
+            "concept_id": c.concept_id,
+            "approval_status": c.approval_status or "approved",
         }
         sections.append(item)
         for r in c.references or []:
@@ -138,6 +149,20 @@ def rebuild_canonical_document(db: Session, session: LectureSession) -> dict[str
             if key not in seen_refs:
                 seen_refs.add(key)
                 all_references.append(r)
+
+    concept_graph = (
+        serialize_subject_concept_graph(db, session.subject_id, session_id=session.id)
+        if session.subject_id
+        else None
+    )
+    pending_alignments = (
+        db.query(ConceptAlignmentEvidence)
+        .filter(
+            ConceptAlignmentEvidence.session_id == session.id,
+            ConceptAlignmentEvidence.approval_status == "pending_confirmation",
+        )
+        .count()
+    )
 
     canonical = {
         "session_id": session.id,
@@ -157,10 +182,16 @@ def rebuild_canonical_document(db: Session, session: LectureSession) -> dict[str
             "actual_duration_sec": session.actual_duration_sec,
             "language": session.language,
             "status": session.status,
+            "require_teacher_approval": session.require_teacher_approval,
+            "visual_budget_max_cards": session.visual_budget_max_cards,
+            "active_board_index": int(getattr(session, "active_board_index", 0) or 0),
+            "manual_layout_overrides": getattr(session, "manual_layout_overrides", {}) or {},
         },
         "topics_covered": list(dict.fromkeys([s["topic"] for s in sections if s.get("topic")])),
         "sections": sections,
         "references": all_references,
+        "concept_graph": concept_graph,
+        "pending_approvals_count": pending_alignments,
     }
 
     doc_row = db.query(LectureDocument).filter(LectureDocument.session_id == session.id).first()
@@ -203,12 +234,14 @@ async def process_transcript_window(
     session: LectureSession,
     transcript_window: str,
     timestamp_sec: float,
+    transcript_segment_id: str | None = None,
 ) -> dict[str, Any]:
     """
-    Executes the full Lecture Understanding pipeline:
-    Topic & Keyword Detection -> Hybrid RAG -> Prompt Assembly -> LLM Generation
-    -> Pydantic Validation (with repair) -> Diagram Validation -> Persistence -> WebSocket Events.
+    Executes the full SA-PCG Lecture Understanding pipeline:
+    Topic & Keyword Detection -> Hybrid RAG -> Confidence-Based Concept Alignment
+    -> Prompt Assembly -> LLM Generation -> Validation -> Persistence -> WebSocket Events.
     """
+    e2e_start = time.perf_counter()
     keywords = extract_keywords(transcript_window)
     intent = detect_pedagogical_intent(transcript_window)
 
@@ -227,7 +260,8 @@ async def process_transcript_window(
         {"topic": current_topic, "intent": intent, "keywords": keywords},
     )
 
-    # Hybrid RAG retrieval
+    # Hybrid RAG retrieval with latency measurement
+    rag_t0 = time.perf_counter()
     rag_query = f"{current_topic} {' '.join(keywords[:6])} {transcript_window[:260]}"
     rag_res = hybrid_rag.retrieve(
         db=db,
@@ -238,7 +272,31 @@ async def process_transcript_window(
         chapter=session.chapter,
         top_k=4,
     )
+    record_latency(db, "rag_retrieval", (time.perf_counter() - rag_t0) * 1000.0, session.id)
     rag_hits = rag_res.get("hits", [])
+
+    # SA-PCG Confidence-Based Concept Alignment & Evidence Progression
+    alignment_res = align_transcript_to_concept_graph(
+        db=db,
+        session=session,
+        transcript_window=transcript_window,
+        timestamp_sec=timestamp_sec,
+        rag_hits=rag_hits,
+        transcript_segment_id=transcript_segment_id,
+    )
+    if alignment_res.get("matched"):
+        await ws_manager.emit(session.id, "concept_aligned", alignment_res)
+        if any(a.get("approval_status") == "pending_confirmation" for a in alignment_res.get("alignments", [])):
+            await ws_manager.emit(
+                session.id,
+                "approval_requested",
+                {
+                    "kind": "concept_alignment",
+                    "alignments": alignment_res.get("alignments", []),
+                },
+            )
+        if alignment_res.get("primary_concept_title"):
+            current_topic = str(alignment_res["primary_concept_title"])
     await ws_manager.emit(
         session.id,
         "rag_retrieval_complete",
@@ -376,7 +434,9 @@ async def process_transcript_window(
             )
         )
 
+    viz_t0 = time.perf_counter()
     order_idx = len(previous_contents)
+    content_approval = "pending_review" if session.require_teacher_approval else "approved"
     content_row = GeneratedContent(
         session_id=session.id,
         order_index=order_idx,
@@ -397,6 +457,8 @@ async def process_transcript_window(
         confidence=validated.confidence,
         timestamp_sec=timestamp_sec,
         layout_hint=validated.layout_hint,
+        concept_id=alignment_res.get("primary_concept_id"),
+        approval_status=content_approval,
     )
     db.add(content_row)
     db.flush()
@@ -447,8 +509,9 @@ async def process_transcript_window(
         )
 
     db.commit()
-    _estimate_syllabus_coverage(db, session, validated.topic, keywords)
+    record_latency(db, "visualization", (time.perf_counter() - viz_t0) * 1000.0, session.id)
     canonical = rebuild_canonical_document(db, session)
+    record_latency(db, "end_to_end", (time.perf_counter() - e2e_start) * 1000.0, session.id)
 
     content_dict = canonical["sections"][-1] if canonical["sections"] else {}
     await ws_manager.emit(
@@ -460,6 +523,8 @@ async def process_transcript_window(
             "model": llm_res.model_used,
         },
     )
+    if canonical.get("concept_graph"):
+        await ws_manager.emit(session.id, "concept_graph_updated", {"graph": canonical["concept_graph"]})
     await ws_manager.emit(
         session.id,
         "layout_updated",
@@ -469,4 +534,4 @@ async def process_transcript_window(
         },
     )
 
-    return {"ok": True, "content": content_dict, "canonical_document": canonical}
+    return {"ok": True, "content": content_dict, "canonical_document": canonical, "alignment": alignment_res}

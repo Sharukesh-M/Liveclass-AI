@@ -95,6 +95,106 @@ export interface CanonicalSection {
   confidence: number;
   timestamp: number;
   layout_hint: string;
+  concept_id?: string | null;
+  approval_status?: 'approved' | 'pending_review' | 'rejected';
+}
+
+export interface ExamQuestionItem {
+  id: string;
+  subject_id?: string;
+  question_paper_id?: string | null;
+  unit_id?: string | null;
+  question_text: string;
+  question_origin: 'previous_year' | 'ai_practice';
+  exam_year: string;
+  marks?: number | null;
+  page_number?: number | null;
+  source_reference: string;
+  teacher_approved: boolean;
+  is_teacher_verified?: boolean;
+  relevance_score?: number;
+  concepts?: Array<{
+    concept_id: string;
+    concept_title: string;
+    relevance_score: number;
+    is_teacher_verified: boolean;
+  }>;
+  created_at?: string;
+}
+
+export interface ConceptNodeItem {
+  id: string;
+  subject_id: string;
+  unit_id?: string | null;
+  unit_title?: string;
+  topic_id?: string | null;
+  title: string;
+  subtopic: string;
+  description: string;
+  keywords: string[];
+  source_document_id?: string | null;
+  textbook_source: string;
+  textbook_page?: number | null;
+  coverage_state: 'pending' | 'partial' | 'covered';
+  confidence_score: number;
+  is_teacher_confirmed: boolean;
+  evidence_count: number;
+  evidence_timestamps: Array<Record<string, unknown>>;
+  previous_year_questions: ExamQuestionItem[];
+  ai_practice_questions: ExamQuestionItem[];
+  order_index: number;
+}
+
+export interface ConceptRelationshipItem {
+  id: string;
+  source_concept_id: string;
+  target_concept_id: string;
+  relationship_label: string;
+  source_kind: 'textbook' | 'lecture';
+  session_id?: string | null;
+  transcript_segment_id?: string | null;
+  timestamp_sec?: number | null;
+  confidence: number;
+  approval_status: 'approved' | 'proposed' | 'rejected';
+}
+
+export interface SubjectConceptGraph {
+  subject_id: string;
+  session_id?: string | null;
+  total_concepts: number;
+  counts: { pending: number; partial: number; covered: number };
+  coverage_pct: number;
+  nodes: ConceptNodeItem[];
+  edges: ConceptRelationshipItem[];
+}
+
+export interface ConceptAlignmentEvidenceItem {
+  id: string;
+  session_id: string;
+  concept_id: string;
+  concept_title: string;
+  similarity_score: number;
+  confidence_tier: 'high' | 'medium' | 'low';
+  proposed_state: 'pending' | 'partial' | 'covered';
+  approval_status: 'auto_applied' | 'pending_confirmation' | 'confirmed' | 'rejected' | 'corrected';
+  corrected_concept_id?: string | null;
+  evidence_excerpt: string;
+  rag_references: Array<{ document_title?: string; page_number?: number; heading?: string }>;
+  timestamp_sec: number;
+  created_at: string;
+}
+
+export interface SubjectQuestionsResponse {
+  question_papers: Array<{
+    id: string;
+    title: string;
+    exam_year: string;
+    exam_term: string;
+    question_count: number;
+    created_at: string;
+  }>;
+  previous_year_questions: ExamQuestionItem[];
+  ai_practice_questions: ExamQuestionItem[];
 }
 
 export interface CanonicalLectureDocument {
@@ -115,10 +215,16 @@ export interface CanonicalLectureDocument {
     actual_duration_sec: number;
     language: string;
     status: string;
+    require_teacher_approval?: boolean;
+    visual_budget_max_cards?: number;
+    active_board_index?: number;
+    manual_layout_overrides?: Record<string, string>;
   };
   topics_covered: string[];
   sections: CanonicalSection[];
   references: ReferenceItem[];
+  concept_graph?: SubjectConceptGraph | null;
+  pending_approvals_count?: number;
 }
 
 export interface TopicItem {
@@ -146,7 +252,7 @@ export interface UploadedDocumentItem {
   subject_code?: string;
   unit_id?: string | null;
   chapter: string;
-  doc_type: 'syllabus' | 'textbook' | 'notes' | 'reference';
+  doc_type: 'syllabus' | 'textbook' | 'notes' | 'reference' | 'question_paper';
   title: string;
   original_filename: string;
   file_size_bytes: number;
@@ -200,6 +306,7 @@ export interface LectureSummary {
   end_time: string;
   planned_duration_min: number;
   actual_duration_sec: number;
+  projector_display_id?: string;
   ai_provider: 'ollama' | 'gemini' | 'groq';
   ai_model: string;
   language: string;
@@ -208,8 +315,19 @@ export interface LectureSummary {
   teacher_voice_filtering: boolean;
   voice_confidence_threshold: number;
   noise_suppression_enabled: boolean;
+  audio_device_id?: string;
+  audio_source_mode?: 'laptop' | 'external' | 'wireless_phone';
+  wireless_pairing_id?: string | null;
   ocr_enabled: boolean;
   allow_general_llm_fallback: boolean;
+  require_teacher_approval?: boolean;
+  visual_budget_max_cards?: number;
+  confidence_high_threshold?: number;
+  confidence_medium_threshold?: number;
+  speaker_profile_id?: string | null;
+  manual_speaker_fallback?: boolean;
+  active_board_index?: number;
+  manual_layout_overrides?: Record<string, string>;
   notes_count: number;
   created_at: string;
 }
@@ -252,6 +370,36 @@ export interface AudioDeviceItem {
   is_default: boolean;
 }
 
+export type AudioSourceMode = 'laptop' | 'external' | 'wireless_phone';
+
+export interface WirelessMicPairingState {
+  pairing_id: string;
+  pairing_token: string;
+  desktop_secret: string;
+  short_code?: string;
+  lecture_session_id?: string | null;
+  lecture_title: string;
+  lan_ip: string;
+  gateway_port: number;
+  gateway_active: boolean;
+  gateway_protocol: string;
+  gateway_error?: string;
+  mobile_url: string;
+  qr_svg: string;
+  status: 'waiting' | 'paired' | 'streaming' | 'disconnected' | 'expired' | 'revoked';
+  phone_connected: boolean;
+  mic_active: boolean;
+  transport: string;
+  phone_label: string;
+  latency_ms: number;
+  packet_loss_pct: number;
+  audio_level: number;
+  connection_quality: string;
+  verification_status: string;
+  verification_detail: string;
+  expires_at: string;
+}
+
 export interface VoiceProfileItem {
   id: string;
   teacher_name: string;
@@ -259,6 +407,9 @@ export interface VoiceProfileItem {
   consent_timestamp?: string | null;
   embedding_model: string;
   sample_duration_sec: number;
+  enrollment_snr_db?: number;
+  voiced_duration_sec?: number;
+  quality_score?: number;
   created_at: string;
 }
 
@@ -297,6 +448,7 @@ export interface DashboardSummary {
     department: string;
     unit_count: number;
     document_count: number;
+    concept_count?: number;
     syllabus_progress_pct: number;
   }>;
   recent_documents: Array<{
@@ -306,6 +458,19 @@ export interface DashboardSummary {
     page_count: number;
     created_at: string;
   }>;
+  concept_overview?: {
+    total: number;
+    covered: number;
+    partial: number;
+    pending: number;
+    pending_list: Array<{ id: string; title: string; subject_id: string; textbook_page?: number | null }>;
+    partial_list: Array<{ id: string; title: string; subject_id: string; textbook_page?: number | null }>;
+  };
+  question_bank_overview?: {
+    papers_count: number;
+    previous_year_count: number;
+    ai_practice_count: number;
+  };
   system_status: {
     backend: string;
     database: { status: string; engine: string };

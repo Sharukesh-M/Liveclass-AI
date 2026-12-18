@@ -23,8 +23,9 @@ export const DocumentsLibraryPage: React.FC = () => {
   const [filterSubject, setFilterSubject] = useState('');
   const [filterType, setFilterType] = useState('');
   const [uploadSubjectId, setUploadSubjectId] = useState('');
-  const [uploadType, setUploadType] = useState<'textbook' | 'syllabus' | 'notes' | 'reference'>('textbook');
+  const [uploadType, setUploadType] = useState<'textbook' | 'syllabus' | 'notes' | 'reference' | 'question_paper'>('textbook');
   const [chapter, setChapter] = useState('');
+  const [examYear, setExamYear] = useState('');
   const [uploading, setUploading] = useState(false);
   const [deleteDoc, setDeleteDoc] = useState<UploadedDocumentItem | null>(null);
 
@@ -63,6 +64,7 @@ export const DocumentsLibraryPage: React.FC = () => {
       fd.append('file', file);
       fd.append('doc_type', uploadType);
       fd.append('chapter', chapter);
+      fd.append('exam_year', examYear);
       fd.append('title', file.name.replace(/\.pdf$/i, ''));
       const res = await api.uploadSubjectDocument(uploadSubjectId, fd);
       notify('success', 'Indexed PDF', `${res.title} (${res.page_count} pages, ${res.chunk_count} chunks)`);
@@ -140,20 +142,32 @@ export const DocumentsLibraryPage: React.FC = () => {
               onChange={(e) => setUploadType(e.target.value as typeof uploadType)}
               className="mt-1 w-full rounded-xl border border-brand-teaRose bg-white px-3 py-2 text-sm"
             >
-              <option value="textbook">Textbook PDF</option>
+              <option value="textbook">Prescribed Textbook PDF</option>
               <option value="syllabus">Syllabus PDF</option>
+              <option value="question_paper">Previous-Year Question Paper</option>
               <option value="notes">Lecture Notes</option>
               <option value="reference">Reference Document</option>
             </select>
           </div>
           <div>
-            <label className="text-xs font-medium text-ink-secondary">Chapter / Unit Label</label>
-            <input
-              value={chapter}
-              onChange={(e) => setChapter(e.target.value)}
-              placeholder="e.g. Chapter 3: Deadlocks"
-              className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-2 text-sm"
-            />
+            <label className="text-xs font-medium text-ink-secondary">
+              {uploadType === 'question_paper' ? 'Examination Year' : 'Chapter / Unit Label'}
+            </label>
+            {uploadType === 'question_paper' ? (
+              <input
+                value={examYear}
+                onChange={(e) => setExamYear(e.target.value)}
+                placeholder="e.g. 2024"
+                className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-2 text-sm"
+              />
+            ) : (
+              <input
+                value={chapter}
+                onChange={(e) => setChapter(e.target.value)}
+                placeholder="e.g. Chapter 3: Deadlocks"
+                className="mt-1 w-full rounded-xl border border-brand-teaRose px-3 py-2 text-sm"
+              />
+            )}
           </div>
         </div>
 
@@ -229,6 +243,7 @@ export const DocumentsLibraryPage: React.FC = () => {
             { value: '', label: 'All Types' },
             { value: 'textbook', label: 'Textbook' },
             { value: 'syllabus', label: 'Syllabus' },
+            { value: 'question_paper', label: 'Question Paper' },
             { value: 'notes', label: 'Notes' },
             { value: 'reference', label: 'Reference' },
           ]}

@@ -1,11 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useLectureSocket } from '@/hooks/useLectureSocket';
+import type { LayoutTemplateKind } from '@/layouts/idle/engine';
 import { IDLEBoardComposer } from '@/layouts/idle/IDLEBoardComposer';
 import { api } from '@/services/api';
 import type { CanonicalLectureDocument } from '@/types/liveclass';
 
 interface ProjectorViewProps {
   initialSessionId?: string | null;
+}
+
+interface ProjectorSyncPayload {
+  canonical_document?: CanonicalLectureDocument;
+  layout_frozen?: boolean;
+  active_board_index?: number;
+  manual_overrides?: Record<string, LayoutTemplateKind>;
 }
 
 /**
@@ -16,63 +24,93 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId || null);
   const [document, setDocument] = useState<CanonicalLectureDocument | null>(null);
   const [layoutFrozen, setLayoutFrozen] = useState(false);
+  const [activeBoardIndex, setActiveBoardIndex] = useState<number | undefined>(undefined);
+  const [manualOverrides, setManualOverrides] = useState<Record<string, LayoutTemplateKind>>({});
+
+  useEffect(() => {
+    if (initialSessionId) {
+      setSessionId(initialSessionId);
+    }
+  }, [initialSessionId]);
+
+  const applySyncPayload = useCallback((payload: ProjectorSyncPayload) => {
+    if (payload.canonical_document) {
+      setDocument(payload.canonical_document);
+      setSessionId(payload.canonical_document.session_id);
+      if (typeof payload.canonical_document.metadata?.active_board_index === 'number' && payload.active_board_index === undefined) {
+        setActiveBoardIndex(payload.canonical_document.metadata.active_board_index);
+      }
+      if (payload.canonical_document.metadata?.manual_layout_overrides && !payload.manual_overrides) {
+        setManualOverrides(payload.canonical_document.metadata.manual_layout_overrides as Record<string, LayoutTemplateKind>);
+      }
+    }
+    if (typeof payload.layout_frozen === 'boolean') {
+      setLayoutFrozen(payload.layout_frozen);
+    }
+    if (typeof payload.active_board_index === 'number') {
+      setActiveBoardIndex(payload.active_board_index);
+    }
+    if (payload.manual_overrides) {
+      setManualOverrides(payload.manual_overrides);
+    }
+  }, []);
+
+  const fetchLatest = useCallback(async (sid: string) => {
+    try {
+      const res = await api.getLectureDetail(sid);
+      setDocument(res.canonical_document);
+      setLayoutFrozen(res.session.layout_frozen);
+      if (typeof res.session.active_board_index === 'number') {
+        setActiveBoardIndex(res.session.active_board_index);
+      }
+      if (res.session.manual_layout_overrides) {
+        setManualOverrides(res.session.manual_layout_overrides as Record<string, LayoutTemplateKind>);
+      }
+    } catch {
+      // ignore transient network errors on projector
+    }
+  }, []);
 
   useEffect(() => {
     if (!sessionId) return;
-    api
-      .getLectureDetail(sessionId)
-      .then((res) => {
-        setDocument(res.canonical_document);
-        setLayoutFrozen(res.session.layout_frozen);
-      })
-      .catch(() => {});
-  }, [sessionId]);
+    fetchLatest(sessionId);
+    const timer = setInterval(() => fetchLatest(sessionId), 4000);
+    return () => clearInterval(timer);
+  }, [sessionId, fetchLatest]);
 
   // Listen to Electron IPC updates
   useEffect(() => {
     if (!window.liveclassElectron?.onProjectorUpdate) return;
-    return window.liveclassElectron.onProjectorUpdate((payload) => {
-      if (payload.canonical_document) {
-        setDocument(payload.canonical_document);
-        setSessionId(payload.canonical_document.session_id);
-      }
-      if (typeof payload.layout_frozen === 'boolean') {
-        setLayoutFrozen(payload.layout_frozen);
-      }
+    return window.liveclassElectron.onProjectorUpdate((raw) => {
+      applySyncPayload(raw as ProjectorSyncPayload);
     });
-  }, []);
+  }, [applySyncPayload]);
 
   // Listen to BroadcastChannel for multi-window browser fallback
   useEffect(() => {
     try {
       const ch = new BroadcastChannel('liveclass-projector');
       ch.onmessage = (ev) => {
-        const data = ev.data as {
-          canonical_document?: CanonicalLectureDocument;
-          layout_frozen?: boolean;
-        };
-        if (data?.canonical_document) {
-          setDocument(data.canonical_document);
-          setSessionId(data.canonical_document.session_id);
-        }
-        if (typeof data?.layout_frozen === 'boolean') {
-          setLayoutFrozen(data.layout_frozen);
-        }
+        applySyncPayload(ev.data as ProjectorSyncPayload);
       };
       return () => ch.close();
     } catch {
       return undefined;
     }
-  }, []);
+  }, [applySyncPayload]);
 
-  // Also subscribe directly via WebSocket for real-time resilience
+  // Subscribe directly via WebSocket for real-time updates
   useLectureSocket(sessionId, (evt) => {
     if (evt.event_type === 'layout_updated') {
-      const doc = evt.payload?.canonical_document as CanonicalLectureDocument | undefined;
-      if (doc) setDocument(doc);
-      if (typeof evt.payload?.layout_frozen === 'boolean') {
-        setLayoutFrozen(evt.payload.layout_frozen);
-      }
+      applySyncPayload({
+        canonical_document: evt.payload?.canonical_document as CanonicalLectureDocument | undefined,
+        layout_frozen: typeof evt.payload?.layout_frozen === 'boolean' ? evt.payload.layout_frozen : undefined,
+        active_board_index:
+          typeof evt.payload?.active_board_index === 'number' ? evt.payload.active_board_index : undefined,
+        manual_overrides: evt.payload?.manual_layout_overrides as Record<string, LayoutTemplateKind> | undefined,
+      });
+    } else if (evt.event_type === 'content_generated' && sessionId) {
+      fetchLatest(sessionId);
     }
   });
 
@@ -96,7 +134,14 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
           </div>
         </div>
 
-        <IDLEBoardComposer document={document} projectorMode layoutFrozen={layoutFrozen} />
+        <IDLEBoardComposer
+          document={document}
+          projectorMode
+          layoutFrozen={layoutFrozen}
+          activeBoardIndex={activeBoardIndex}
+          manualOverrides={manualOverrides}
+          onActiveBoardChange={(idx) => setActiveBoardIndex(idx)}
+        />
       </div>
     </div>
   );

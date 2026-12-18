@@ -6,13 +6,14 @@ from pathlib import Path
 from typing import Any
 
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4, LETTER
+from reportlab.lib.pagesizes import A4, LETTER, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
     HRFlowable,
     Image as RLImage,
     KeepTogether,
+    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -89,8 +90,14 @@ def generate_lecture_notes_pdf(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     pagesize = LETTER if page_size_name.upper() == "LETTER" else A4
     meta = canonical.get("metadata", {})
-    sections = canonical.get("sections", [])
+    all_sections = canonical.get("sections", [])
+    sections = [s for s in all_sections if s.get("approval_status", "approved") != "rejected"]
+    if meta.get("require_teacher_approval"):
+        approved_only = [s for s in sections if s.get("approval_status") == "approved"]
+        if approved_only:
+            sections = approved_only
     refs = canonical.get("references", [])
+    concept_graph = canonical.get("concept_graph") or {}
     diagram_images = diagram_images or {}
 
     styles = getSampleStyleSheet()
@@ -345,7 +352,52 @@ def generate_lecture_notes_pdf(
         block.append(Spacer(1, 6))
         story.append(KeepTogether(block))
 
-    # Final References & Summary Section
+    # Final References, SA-PCG Coverage & Mapped Questions Section
+    graph_nodes = concept_graph.get("nodes") or []
+    if graph_nodes:
+        story.append(HRFlowable(width="100%", thickness=0.8, color=TEA_ROSE))
+        story.append(Paragraph("Syllabus-Anchored Concept Coverage", topic_style))
+        counts = concept_graph.get("counts") or {}
+        story.append(
+            Paragraph(
+                f"Covered: {counts.get('covered', 0)} · Partial: {counts.get('partial', 0)} · Pending: {counts.get('pending', 0)} "
+                f"(Overall: {concept_graph.get('coverage_pct', 0)}%)",
+                body_style,
+            )
+        )
+        pyq_items: list[dict[str, Any]] = []
+        practice_items: list[dict[str, Any]] = []
+        for gn in graph_nodes:
+            if gn.get("coverage_state") in ("covered", "partial"):
+                for pq in gn.get("previous_year_questions") or []:
+                    pyq_items.append({**pq, "concept": gn.get("title", "")})
+                for aq in gn.get("ai_practice_questions") or []:
+                    if aq.get("teacher_approved"):
+                        practice_items.append({**aq, "concept": gn.get("title", "")})
+
+        if pyq_items:
+            story.append(Paragraph("Relevant Previous-Year Examination Questions", subtopic_style))
+            for pq in pyq_items[:10]:
+                yr = f" ({pq['exam_year']})" if pq.get("exam_year") else ""
+                mk = f" [{pq['marks']}m]" if pq.get("marks") else ""
+                story.append(
+                    Paragraph(
+                        f"• <b>[{_esc(pq.get('concept', ''))}{_esc(yr)}{_esc(mk)}]</b> {_esc(pq.get('question_text', ''))}",
+                        body_style,
+                    )
+                )
+
+        if practice_items:
+            story.append(Paragraph("Teacher-Approved AI Practice Questions", subtopic_style))
+            for aq in practice_items[:8]:
+                mk = f" [{aq['marks']}m]" if aq.get("marks") else ""
+                story.append(
+                    Paragraph(
+                        f"• <b>[{_esc(aq.get('concept', ''))}{_esc(mk)}]</b> {_esc(aq.get('question_text', ''))}",
+                        body_style,
+                    )
+                )
+
     if refs:
         story.append(HRFlowable(width="100%", thickness=0.8, color=TEA_ROSE))
         story.append(Paragraph("Textbook & Document References", topic_style))
@@ -357,6 +409,238 @@ def generate_lecture_notes_pdf(
     doc.build(story, onFirstPage=_draw_footer, onLaterPages=_draw_footer)
 
     # Read actual page count via PyMuPDF
+    import pymupdf
+
+    with pymupdf.open(str(output_path)) as pdf_doc:
+        page_count = len(pdf_doc)
+    return output_path, page_count
+
+
+def _group_sections_into_boards(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mirrors IDLE deterministic pagination so each board renders cleanly on one landscape slide."""
+    if not sections:
+        return []
+    boards: list[dict[str, Any]] = []
+    cur_items: list[dict[str, Any]] = []
+    cur_weight = 0
+    cur_topic = str(sections[0].get("topic") or "Lecture Concept")
+
+    for sec in sections:
+        has_diag = bool((sec.get("visualization") or {}).get("code") and (sec.get("visualization") or {}).get("is_valid", True))
+        has_tbl = bool((sec.get("comparison_data") or {}).get("columns"))
+        has_formula = bool((sec.get("formula") or {}).get("latex"))
+        weight = 1
+        if len(sec.get("explanation") or "") > 260 or len(sec.get("bullet_points") or []) > 4:
+            weight += 1
+        if has_diag or has_tbl:
+            weight += 2
+        if has_formula:
+            weight += 1
+        if sec.get("examples"):
+            weight += 1
+        weight = min(4, weight)
+
+        topic = str(sec.get("topic") or cur_topic)
+        topic_changed = bool(topic and cur_topic and topic != cur_topic and cur_items)
+        page_full = bool(cur_weight + weight > 4 and cur_items)
+
+        if topic_changed or page_full:
+            boards.append({"board_number": len(boards) + 1, "topic": cur_topic, "sections": cur_items})
+            cur_items = []
+            cur_weight = 0
+            cur_topic = topic
+
+        cur_items.append(sec)
+        cur_weight += weight
+
+    if cur_items:
+        boards.append({"board_number": len(boards) + 1, "topic": cur_topic, "sections": cur_items})
+    return boards
+
+
+def generate_visualizations_pdf(
+    canonical: dict[str, Any],
+    output_path: Path,
+    board_images: list[dict[str, Any]] | None = None,
+    diagram_images: dict[str, Path] | None = None,
+    page_size_name: str = "A4",
+) -> tuple[Path, int]:
+    """
+    Generates a separate landscape presentation-style PDF containing one board per page.
+    Uses captured high-res frontend board PNGs when provided, with full vector fallback
+    for definitions, formulas, comparison tables, examples, and diagrams.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    base_size = LETTER if page_size_name.upper() == "LETTER" else A4
+    pagesize = landscape(base_size)
+    page_w, _ = pagesize
+
+    meta = canonical.get("metadata", {})
+    all_sections = canonical.get("sections", [])
+    sections = [s for s in all_sections if s.get("approval_status", "approved") != "rejected"]
+    if meta.get("require_teacher_approval"):
+        approved_only = [s for s in sections if s.get("approval_status") == "approved"]
+        if approved_only:
+            sections = approved_only
+
+    boards = _group_sections_into_boards(sections)
+    diagram_images = diagram_images or {}
+    board_images = board_images or []
+
+    lecture_title = meta.get("title") or "Lecture Visualizations"
+    subject_label = f"{meta.get('subject_code', '')} {meta.get('subject_name', '')}".strip() or "LIVECLASS AI"
+    gen_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    styles = getSampleStyleSheet()
+    board_kicker = ParagraphStyle(
+        "VizKicker",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=9,
+        leading=12,
+        textColor=ROSE_GOLD,
+        spaceAfter=2,
+    )
+    board_title_style = ParagraphStyle(
+        "VizTitle",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=16,
+        leading=20,
+        textColor=CHARCOAL,
+        spaceAfter=6,
+    )
+    sec_title_style = ParagraphStyle(
+        "VizSecTitle",
+        parent=styles["Heading3"],
+        fontName="Helvetica-Bold",
+        fontSize=11.5,
+        leading=15,
+        textColor=ROSE_GOLD,
+        spaceAfter=3,
+    )
+    body_style = ParagraphStyle(
+        "VizBody",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9.5,
+        leading=13.5,
+        textColor=CHARCOAL,
+        spaceAfter=4,
+    )
+    formula_style = ParagraphStyle(
+        "VizFormula",
+        parent=styles["Normal"],
+        fontName="Courier-Bold",
+        fontSize=10,
+        leading=14,
+        textColor=CHARCOAL,
+        backColor=BLUSH_BG,
+        borderPadding=6,
+        spaceAfter=4,
+    )
+
+    def _draw_landscape_chrome(canvas_obj, doc_obj):
+        canvas_obj.saveState()
+        canvas_obj.setStrokeColor(TEA_ROSE)
+        canvas_obj.setLineWidth(0.7)
+        canvas_obj.line(14 * mm, 12 * mm, page_w - 14 * mm, 12 * mm)
+        canvas_obj.setFont("Helvetica", 8)
+        canvas_obj.setFillColor(MUTED)
+        canvas_obj.drawString(14 * mm, 7.5 * mm, f"{lecture_title}  |  {subject_label}")
+        canvas_obj.drawRightString(page_w - 14 * mm, 7.5 * mm, f"Visualizations Export  |  {gen_date}  |  Page {doc_obj.page}")
+        canvas_obj.restoreState()
+
+    doc = SimpleDocTemplate(
+        str(output_path),
+        pagesize=pagesize,
+        leftMargin=14 * mm,
+        rightMargin=14 * mm,
+        topMargin=12 * mm,
+        bottomMargin=16 * mm,
+        title=f"{lecture_title} — Visualizations",
+        author=meta.get("teacher_name", "Teacher"),
+    )
+
+    story: list[Any] = []
+
+    if board_images:
+        total_b = len(board_images)
+        for idx, bi in enumerate(board_images):
+            if idx > 0:
+                story.append(PageBreak())
+            b_title = str(bi.get("title") or bi.get("topic") or f"Board {idx + 1}")
+            story.append(Paragraph(_esc(f"{subject_label.upper()}  ·  BOARD {idx + 1} OF {total_b}"), board_kicker))
+            story.append(Paragraph(_esc(b_title), board_title_style))
+            story.append(HRFlowable(width="100%", thickness=0.7, color=TEA_ROSE))
+            story.append(Spacer(1, 5))
+            img_path = bi.get("image_path")
+            if img_path and Path(img_path).exists():
+                story.append(RLImage(str(img_path), width=265 * mm, height=156 * mm, kind="proportional"))
+            else:
+                story.append(Paragraph("Board visual image unavailable.", body_style))
+    elif not boards:
+        story.append(Paragraph(_esc(f"{subject_label.upper()}  ·  VISUALIZATIONS"), board_kicker))
+        story.append(Paragraph(_esc(lecture_title), board_title_style))
+        story.append(Paragraph("No visualization boards were generated for this lecture session yet.", body_style))
+    else:
+        total_b = len(boards)
+        for idx, board in enumerate(boards):
+            if idx > 0:
+                story.append(PageBreak())
+            story.append(Paragraph(_esc(f"{subject_label.upper()}  ·  BOARD {idx + 1} OF {total_b}"), board_kicker))
+            story.append(Paragraph(_esc(board["topic"]), board_title_style))
+            story.append(HRFlowable(width="100%", thickness=0.8, color=BEIGE))
+            story.append(Spacer(1, 6))
+
+            for sec in board["sections"]:
+                ctype = str(sec.get("content_type") or "explanation").replace("_", " ").title()
+                story.append(Paragraph(_esc(f"{sec.get('title') or board['topic']} [{ctype}]"), sec_title_style))
+                if sec.get("explanation"):
+                    story.append(Paragraph(_esc(sec["explanation"]), body_style))
+                for d in sec.get("definitions") or []:
+                    story.append(Paragraph(f"<b>{_esc(d.get('term', ''))}:</b> {_esc(d.get('definition', ''))}", body_style))
+                for b in (sec.get("bullet_points") or [])[:5]:
+                    story.append(Paragraph(f"• {_esc(str(b))}", body_style))
+
+                formula = sec.get("formula")
+                if formula and formula.get("latex"):
+                    story.append(Paragraph(f"Equation: {_esc(formula['latex'])}", formula_style))
+
+                comp = sec.get("comparison_data")
+                if comp and comp.get("columns") and comp.get("rows"):
+                    tdata = [comp["columns"]] + comp["rows"]
+                    col_w = (260 * mm) / max(1, len(comp["columns"]))
+                    ctable = Table(tdata, colWidths=[col_w] * len(comp["columns"]))
+                    ctable.setStyle(
+                        TableStyle(
+                            [
+                                ("BACKGROUND", (0, 0), (-1, 0), ROSE_GOLD),
+                                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                                ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+                                ("GRID", (0, 0), (-1, -1), 0.4, TEA_ROSE),
+                                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, BLUSH_BG]),
+                                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                            ]
+                        )
+                    )
+                    story.append(ctable)
+                    story.append(Spacer(1, 5))
+
+                sec_id = str(sec.get("id") or "")
+                img_path = diagram_images.get(sec_id)
+                if img_path and img_path.exists():
+                    story.append(RLImage(str(img_path), width=200 * mm, height=90 * mm, kind="proportional"))
+                elif (sec.get("visualization") or {}).get("code"):
+                    viz = sec["visualization"]
+                    story.append(Paragraph(f"<i>Diagram ({_esc(viz.get('engine', 'mermaid'))}): {_esc(viz.get('title', ''))}</i>", body_style))
+
+                story.append(Spacer(1, 4))
+
+    doc.build(story, onFirstPage=_draw_landscape_chrome, onLaterPages=_draw_landscape_chrome)
+
     import pymupdf
 
     with pymupdf.open(str(output_path)) as pdf_doc:

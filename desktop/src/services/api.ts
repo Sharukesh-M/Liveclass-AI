@@ -2,12 +2,16 @@ import type {
   AIProviderConfigItem,
   AudioDeviceItem,
   CanonicalLectureDocument,
+  ConceptAlignmentEvidenceItem,
   DashboardSummary,
   LectureSummary,
+  SubjectConceptGraph,
   SubjectItem,
+  SubjectQuestionsResponse,
   TranscriptSegmentItem,
   UploadedDocumentItem,
   VoiceProfileItem,
+  WirelessMicPairingState,
 } from '@/types/liveclass';
 
 const BASE_URL =
@@ -109,6 +113,13 @@ export const api = {
     fd.append('file', wavBlob, 'enrollment.wav');
     return request<VoiceProfileItem>('/api/audio/voice-profiles/enroll', { method: 'POST', body: fd });
   },
+  reenrollVoiceProfile: (profileId: string, consentGiven: boolean, wavBlob: Blob, teacherName?: string) => {
+    const fd = new FormData();
+    fd.append('consent_given', String(consentGiven));
+    if (teacherName) fd.append('teacher_name', teacherName);
+    fd.append('file', wavBlob, 'reenrollment.wav');
+    return request<VoiceProfileItem>(`/api/audio/voice-profiles/${profileId}`, { method: 'PUT', body: fd });
+  },
   deleteVoiceProfile: (id: string) =>
     request<{ deleted: boolean }>(`/api/audio/voice-profiles/${id}`, { method: 'DELETE' }),
 
@@ -208,6 +219,28 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ diagram_pngs: diagramPngs || {} }),
     }),
+  exportVisualizationsPdf: (
+    sessionId: string,
+    payload?: {
+      boards?: Array<{ title: string; topic: string; png_data_url?: string }>;
+      diagram_pngs?: Record<string, string>;
+    },
+  ) =>
+    request<{
+      id: string;
+      session_id: string;
+      doc_kind: string;
+      title: string;
+      page_count: number;
+      file_size_bytes: number;
+      created_at: string;
+    }>(`/api/documents/lectures/${sessionId}/export-visualizations-pdf`, {
+      method: 'POST',
+      body: JSON.stringify({
+        boards: payload?.boards || [],
+        diagram_pngs: payload?.diagram_pngs || {},
+      }),
+    }),
   listGeneratedPdfs: () =>
     request<
       Array<{
@@ -284,5 +317,113 @@ export const api = {
     request<{ reachable: boolean; status_code?: number; detail?: string }>('/api/settings/erp/test', {
       method: 'POST',
       body: JSON.stringify({ endpoint_url, auth_token }),
+    }),
+
+  // SA-PCG (Syllabus-Anchored Progressive Concept Graph) & Question Mapping
+  buildConceptGraph: (subjectId: string) =>
+    request<SubjectConceptGraph>(`/api/sapcg/subjects/${subjectId}/graph/build`, { method: 'POST' }),
+  getConceptGraph: (subjectId: string, sessionId?: string) =>
+    request<SubjectConceptGraph>(
+      `/api/sapcg/subjects/${subjectId}/graph${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''}`,
+    ),
+  createConceptNode: (subjectId: string, body: Record<string, unknown>) =>
+    request<SubjectConceptGraph>(`/api/sapcg/subjects/${subjectId}/concepts`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateConceptNode: (conceptId: string, body: Record<string, unknown>) =>
+    request<SubjectConceptGraph>(`/api/sapcg/concepts/${conceptId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteConceptNode: (conceptId: string) =>
+    request<SubjectConceptGraph>(`/api/sapcg/concepts/${conceptId}`, { method: 'DELETE' }),
+  createConceptRelationship: (subjectId: string, body: Record<string, unknown>) =>
+    request<SubjectConceptGraph>(`/api/sapcg/subjects/${subjectId}/relationships`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reviewConceptRelationship: (
+    relId: string,
+    body: { approval_status: 'approved' | 'rejected'; relationship_label?: string },
+  ) =>
+    request<SubjectConceptGraph>(`/api/sapcg/relationships/${relId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  listLectureAlignments: (sessionId: string) =>
+    request<ConceptAlignmentEvidenceItem[]>(`/api/sapcg/lectures/${sessionId}/alignments`),
+  reviewAlignment: (
+    evidenceId: string,
+    body: {
+      action: 'confirm' | 'reject' | 'correct';
+      corrected_concept_id?: string;
+      target_coverage_state?: 'pending' | 'partial' | 'covered';
+    },
+  ) =>
+    request<{ evidence_id: string; approval_status: string; concept_id?: string; coverage_state?: string }>(
+      `/api/sapcg/alignments/${evidenceId}/review`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  listSubjectQuestions: (subjectId: string) =>
+    request<SubjectQuestionsResponse>(`/api/sapcg/subjects/${subjectId}/questions`),
+  remapQuestion: (questionId: string, conceptId: string) =>
+    request(`/api/sapcg/questions/${questionId}/map`, {
+      method: 'POST',
+      body: JSON.stringify({ concept_id: conceptId, is_teacher_verified: true }),
+    }),
+  approveQuestion: (questionId: string, approved = true) =>
+    request(`/api/sapcg/questions/${questionId}/approve?approved=${approved}`, { method: 'PATCH' }),
+  generatePracticeQuestions: (
+    subjectId: string,
+    body: { concept_id?: string; count?: number; marks?: number },
+  ) =>
+    request<{ generated: Array<Record<string, unknown>> }>(
+      `/api/sapcg/subjects/${subjectId}/practice-questions/generate`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  deleteQuestion: (questionId: string) =>
+    request(`/api/sapcg/questions/${questionId}`, { method: 'DELETE' }),
+
+  // Wireless Smartphone Microphone
+  createWirelessPairing: (body: {
+    lecture_session_id?: string | null;
+    lecture_title?: string;
+    ttl_minutes?: number;
+  }) =>
+    request<WirelessMicPairingState>('/api/wireless-mic/pairings', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getWirelessPairing: (pairingId: string) =>
+    request<WirelessMicPairingState>(`/api/wireless-mic/pairings/${pairingId}`),
+  bindWirelessPairing: (
+    pairingId: string,
+    body: { lecture_session_id: string; lecture_title?: string },
+  ) =>
+    request<WirelessMicPairingState>(`/api/wireless-mic/pairings/${pairingId}/bind-lecture`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  disconnectWirelessPhone: (pairingId: string, revoke = false) =>
+    request<WirelessMicPairingState>(
+      `/api/wireless-mic/pairings/${pairingId}/disconnect?revoke=${revoke}`,
+      { method: 'POST' },
+    ),
+  reportWirelessTelemetry: (
+    pairingId: string,
+    body: {
+      latency_ms?: number;
+      packet_loss_pct?: number;
+      audio_level?: number;
+      transport?: string;
+      mic_active?: boolean;
+      verification_status?: string;
+      verification_detail?: string;
+    },
+  ) =>
+    request<WirelessMicPairingState>(`/api/wireless-mic/pairings/${pairingId}/telemetry`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 };

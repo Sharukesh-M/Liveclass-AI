@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -102,44 +103,67 @@ class UnifiedLLMManager:
         if provider == "gemini":
             if not api_key:
                 return False, model, "", "Gemini API key is not configured."
-            if model == "gemini-2.5-flash":
+            if not model or model == "gemini-2.5-flash":
                 model = "gemini-3.5-flash-lite"
+            candidates = list(dict.fromkeys([model, "gemini-3.5-flash", "gemini-3.6-flash"]))
+            last_err = ""
             try:
                 from google import genai  # type: ignore
                 from google.genai import types  # type: ignore
 
                 client = genai.Client(api_key=api_key)
-                response = client.models.generate_content(
-                    model=model or "gemini-3.5-flash-lite",
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_prompt,
-                        response_mime_type="application/json",
-                        temperature=0.2,
-                    ),
-                )
-                return True, model, response.text or "", ""
+                for idx, candidate in enumerate(candidates):
+                    try:
+                        response = client.models.generate_content(
+                            model=candidate,
+                            contents=user_prompt,
+                            config=types.GenerateContentConfig(
+                                system_instruction=system_prompt,
+                                response_mime_type="application/json",
+                                temperature=0.2,
+                            ),
+                        )
+                        return True, candidate, response.text or "", ""
+                    except Exception as exc:
+                        last_err = str(exc)
+                        if any(code in last_err for code in ("503", "429", "UNAVAILABLE", "NOT_FOUND")) and idx < len(candidates) - 1:
+                            await asyncio.sleep(0.6)
+                            continue
+                        break
+                return False, model, "", f"Gemini API error: {last_err}"
             except Exception as exc:
                 return False, model, "", f"Gemini API error: {exc}"
 
         if provider == "groq":
             if not api_key:
                 return False, model, "", "Groq API key is not configured."
+            if not model or model == "llama-3.3-70b-versatile":
+                model = "openai/gpt-oss-120b"
+            candidates = list(dict.fromkeys([model, "openai/gpt-oss-120b", "openai/gpt-oss-20b"]))
+            last_err = ""
             try:
                 from groq import Groq  # type: ignore
 
                 client = Groq(api_key=api_key)
-                completion = client.chat.completions.create(
-                    model=model or "llama-3.3-70b-versatile",
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    temperature=0.2,
-                    response_format={"type": "json_object"},
-                )
-                content = completion.choices[0].message.content or ""
-                return True, model, content, ""
+                for candidate in candidates:
+                    try:
+                        completion = client.chat.completions.create(
+                            model=candidate,
+                            messages=[
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": user_prompt},
+                            ],
+                            temperature=0.2,
+                            response_format={"type": "json_object"},
+                        )
+                        content = completion.choices[0].message.content or ""
+                        return True, candidate, content, ""
+                    except Exception as exc:
+                        last_err = str(exc)
+                        if any(code in last_err for code in ("model_not_found", "404", "429")):
+                            continue
+                        break
+                return False, model, "", f"Groq API error: {last_err}"
             except Exception as exc:
                 return False, model, "", f"Groq API error: {exc}"
 

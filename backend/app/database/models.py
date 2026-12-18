@@ -180,6 +180,9 @@ class SpeakerProfile(Base):
     embedding_vector: Mapped[list[float]] = mapped_column(JSON, default=list)
     sample_duration_sec: Mapped[float] = mapped_column(Float, default=0.0)
     sample_path: Mapped[str] = mapped_column(String(500), default="")
+    enrollment_snr_db: Mapped[float] = mapped_column(Float, default=0.0)
+    voiced_duration_sec: Mapped[float] = mapped_column(Float, default=0.0)
+    quality_score: Mapped[float] = mapped_column(Float, default=0.0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
@@ -203,6 +206,8 @@ class LectureSession(Base):
     selected_textbook_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     selected_syllabus_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     audio_device_id: Mapped[str] = mapped_column(String(160), default="")
+    audio_source_mode: Mapped[str] = mapped_column(String(32), default="laptop")  # laptop|external|wireless_phone
+    wireless_pairing_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     speaker_profile_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     projector_display_id: Mapped[str] = mapped_column(String(120), default="")
     ai_provider: Mapped[str] = mapped_column(String(40), default="ollama")
@@ -216,6 +221,13 @@ class LectureSession(Base):
     ocr_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(32), default="draft")  # draft|live|paused|completed
     layout_frozen: Mapped[bool] = mapped_column(Boolean, default=False)
+    require_teacher_approval: Mapped[bool] = mapped_column(Boolean, default=False)
+    visual_budget_max_cards: Mapped[int] = mapped_column(Integer, default=3)
+    confidence_high_threshold: Mapped[float] = mapped_column(Float, default=0.78)
+    confidence_medium_threshold: Mapped[float] = mapped_column(Float, default=0.52)
+    manual_speaker_fallback: Mapped[bool] = mapped_column(Boolean, default=False)
+    active_board_index: Mapped[int] = mapped_column(Integer, default=0)
+    manual_layout_overrides: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
@@ -301,6 +313,8 @@ class GeneratedContent(Base):
     confidence: Mapped[float] = mapped_column(Float, default=0.8)
     timestamp_sec: Mapped[float] = mapped_column(Float, default=0.0)
     layout_hint: Mapped[str] = mapped_column(String(60), default="auto")
+    concept_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    approval_status: Mapped[str] = mapped_column(String(32), default="approved")  # approved|pending_review|rejected
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
@@ -424,4 +438,143 @@ class ERPSubmissionLog(Base):
     status: Mapped[str] = mapped_column(String(32), default="failed")  # submitted|failed
     response_summary: Mapped[str] = mapped_column(Text, default="")
     submitted_by: Mapped[str] = mapped_column(String(160), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ConceptNode(Base):
+    __tablename__ = "concept_nodes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    unit_id: Mapped[str | None] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), nullable=True, index=True)
+    topic_id: Mapped[str | None] = mapped_column(ForeignKey("topics.id", ondelete="SET NULL"), nullable=True, index=True)
+    title: Mapped[str] = mapped_column(String(260), nullable=False)
+    subtopic: Mapped[str] = mapped_column(String(260), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    keywords: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source_document_id: Mapped[str | None] = mapped_column(ForeignKey("uploaded_documents.id", ondelete="SET NULL"), nullable=True)
+    textbook_source: Mapped[str] = mapped_column(String(260), default="")
+    textbook_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    coverage_state: Mapped[str] = mapped_column(String(24), default="pending", index=True)  # pending|partial|covered
+    confidence_score: Mapped[float] = mapped_column(Float, default=0.0)
+    is_teacher_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    evidence_count: Mapped[int] = mapped_column(Integer, default=0)
+    evidence_timestamps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    order_index: Mapped[int] = mapped_column(Integer, default=0)
+    last_discussed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class ConceptRelationship(Base):
+    __tablename__ = "concept_relationships"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_concept_id: Mapped[str] = mapped_column(ForeignKey("concept_nodes.id", ondelete="CASCADE"), nullable=False, index=True)
+    target_concept_id: Mapped[str] = mapped_column(ForeignKey("concept_nodes.id", ondelete="CASCADE"), nullable=False, index=True)
+    relationship_label: Mapped[str] = mapped_column(String(120), default="related_to")
+    source_kind: Mapped[str] = mapped_column(String(24), default="textbook")  # textbook|lecture
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("lecture_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    transcript_segment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    timestamp_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence: Mapped[float] = mapped_column(Float, default=0.8)
+    approval_status: Mapped[str] = mapped_column(String(24), default="approved")  # approved|proposed|rejected
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ConceptAlignmentEvidence(Base):
+    __tablename__ = "concept_alignment_evidences"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    session_id: Mapped[str] = mapped_column(ForeignKey("lecture_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    concept_id: Mapped[str] = mapped_column(ForeignKey("concept_nodes.id", ondelete="CASCADE"), nullable=False, index=True)
+    transcript_segment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    similarity_score: Mapped[float] = mapped_column(Float, default=0.0)
+    confidence_tier: Mapped[str] = mapped_column(String(16), default="medium")  # high|medium|low
+    proposed_state: Mapped[str] = mapped_column(String(24), default="partial")  # pending|partial|covered
+    approval_status: Mapped[str] = mapped_column(String(32), default="pending_confirmation")  # auto_applied|pending_confirmation|confirmed|rejected|corrected
+    corrected_concept_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    evidence_excerpt: Mapped[str] = mapped_column(Text, default="")
+    rag_references: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    timestamp_sec: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ConceptCoverageHistory(Base):
+    __tablename__ = "concept_coverage_history"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    concept_id: Mapped[str] = mapped_column(ForeignKey("concept_nodes.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("lecture_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    previous_state: Mapped[str] = mapped_column(String(24), default="pending")
+    new_state: Mapped[str] = mapped_column(String(24), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    changed_by: Mapped[str] = mapped_column(String(32), default="system_high_conf")  # system_high_conf|teacher
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class QuestionPaper(Base):
+    __tablename__ = "question_papers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_id: Mapped[str | None] = mapped_column(ForeignKey("uploaded_documents.id", ondelete="CASCADE"), nullable=True)
+    title: Mapped[str] = mapped_column(String(260), nullable=False)
+    exam_year: Mapped[str] = mapped_column(String(32), default="")
+    exam_term: Mapped[str] = mapped_column(String(64), default="")
+    total_marks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    question_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ExamQuestion(Base):
+    __tablename__ = "exam_questions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    question_paper_id: Mapped[str | None] = mapped_column(ForeignKey("question_papers.id", ondelete="CASCADE"), nullable=True, index=True)
+    unit_id: Mapped[str | None] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), nullable=True)
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    question_origin: Mapped[str] = mapped_column(String(24), default="previous_year", index=True)  # previous_year|ai_practice
+    exam_year: Mapped[str] = mapped_column(String(32), default="")
+    marks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_reference: Mapped[str] = mapped_column(String(260), default="")
+    teacher_approved: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class QuestionConceptMapping(Base):
+    __tablename__ = "question_concept_mappings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    question_id: Mapped[str] = mapped_column(ForeignKey("exam_questions.id", ondelete="CASCADE"), nullable=False, index=True)
+    concept_id: Mapped[str] = mapped_column(ForeignKey("concept_nodes.id", ondelete="CASCADE"), nullable=False, index=True)
+    relevance_score: Mapped[float] = mapped_column(Float, default=0.5)
+    is_teacher_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class LectureConceptMapping(Base):
+    __tablename__ = "lecture_concept_mappings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    session_id: Mapped[str] = mapped_column(ForeignKey("lecture_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    concept_id: Mapped[str] = mapped_column(ForeignKey("concept_nodes.id", ondelete="CASCADE"), nullable=False, index=True)
+    coverage_state_after: Mapped[str] = mapped_column(String(24), default="partial")
+    confidence_score: Mapped[float] = mapped_column(Float, default=0.0)
+    teacher_approved: Mapped[bool] = mapped_column(Boolean, default=False)
+    first_timestamp_sec: Mapped[float] = mapped_column(Float, default=0.0)
+    last_timestamp_sec: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class LatencyMetric(Base):
+    __tablename__ = "latency_metrics"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("lecture_sessions.id", ondelete="CASCADE"), nullable=True, index=True)
+    stage: Mapped[str] = mapped_column(String(40), nullable=False, index=True)  # stt|concept_alignment|rag_retrieval|visualization|end_to_end
+    duration_ms: Mapped[float] = mapped_column(Float, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

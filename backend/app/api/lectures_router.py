@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import time
 from typing import Any
 
 import httpx
@@ -39,6 +40,7 @@ from app.ocr.screen_ocr import screen_ocr
 from app.reports.generator import build_lecture_report_data
 from app.speaker.verifier import verify_teacher_speaker
 from app.stt.whisper_engine import deduplicate_overlap_transcript, stt_engine
+from app.utils.metrics import record_latency
 from app.websocket.manager import ws_manager
 
 router = APIRouter(prefix="/api/lectures", tags=["lectures"])
@@ -63,6 +65,7 @@ def _serialize_session_summary(s: LectureSession, subject_map: dict[str, Subject
         "end_time": s.end_time,
         "planned_duration_min": s.planned_duration_min,
         "actual_duration_sec": s.actual_duration_sec,
+        "projector_display_id": s.projector_display_id,
         "ai_provider": s.ai_provider,
         "ai_model": s.ai_model,
         "language": s.language,
@@ -71,8 +74,19 @@ def _serialize_session_summary(s: LectureSession, subject_map: dict[str, Subject
         "teacher_voice_filtering": s.teacher_voice_filtering,
         "voice_confidence_threshold": s.voice_confidence_threshold,
         "noise_suppression_enabled": s.noise_suppression_enabled,
+        "audio_device_id": s.audio_device_id,
+        "audio_source_mode": getattr(s, "audio_source_mode", "laptop") or "laptop",
+        "wireless_pairing_id": getattr(s, "wireless_pairing_id", None),
+        "speaker_profile_id": s.speaker_profile_id,
+        "manual_speaker_fallback": bool(getattr(s, "manual_speaker_fallback", False)),
+        "active_board_index": int(getattr(s, "active_board_index", 0) or 0),
+        "manual_layout_overrides": getattr(s, "manual_layout_overrides", {}) or {},
         "ocr_enabled": s.ocr_enabled,
         "allow_general_llm_fallback": s.allow_general_llm_fallback,
+        "require_teacher_approval": s.require_teacher_approval,
+        "visual_budget_max_cards": s.visual_budget_max_cards,
+        "confidence_high_threshold": s.confidence_high_threshold,
+        "confidence_medium_threshold": s.confidence_medium_threshold,
         "notes_count": len([c for c in s.contents if not c.is_deleted]),
         "created_at": s.created_at.isoformat() if s.created_at else "",
     }
@@ -120,6 +134,8 @@ def create_lecture(req: LectureCreate, db: Session = Depends(get_db)):
         selected_textbook_id=req.selected_textbook_id or None,
         selected_syllabus_id=req.selected_syllabus_id or None,
         audio_device_id=req.audio_device_id,
+        audio_source_mode=req.audio_source_mode,
+        wireless_pairing_id=req.wireless_pairing_id,
         speaker_profile_id=req.speaker_profile_id or None,
         projector_display_id=req.projector_display_id,
         ai_provider=req.ai_provider,
@@ -131,11 +147,20 @@ def create_lecture(req: LectureCreate, db: Session = Depends(get_db)):
         voice_confidence_threshold=req.voice_confidence_threshold,
         noise_suppression_enabled=req.noise_suppression_enabled,
         ocr_enabled=req.ocr_enabled,
+        require_teacher_approval=req.require_teacher_approval,
+        visual_budget_max_cards=req.visual_budget_max_cards,
+        confidence_high_threshold=req.confidence_high_threshold,
+        confidence_medium_threshold=req.confidence_medium_threshold,
+        manual_speaker_fallback=req.manual_speaker_fallback,
         status=req.status,
     )
     db.add(session)
     db.commit()
     db.refresh(session)
+    if session.wireless_pairing_id:
+        from app.wireless_mic.manager import wireless_mic_manager
+
+        wireless_mic_manager.bind_lecture(session.wireless_pairing_id, session.id, session.title)
     canonical = rebuild_canonical_document(db, session)
     subjects = {sub.id: sub for sub in db.query(Subject).all()}
     return {
@@ -194,12 +219,28 @@ async def update_lecture_state(
         "noise_suppression_enabled",
         "allow_general_llm_fallback",
         "ocr_enabled",
+        "require_teacher_approval",
+        "visual_budget_max_cards",
+        "confidence_high_threshold",
+        "confidence_medium_threshold",
+        "speaker_profile_id",
+        "audio_device_id",
+        "audio_source_mode",
+        "wireless_pairing_id",
+        "manual_speaker_fallback",
+        "active_board_index",
+        "manual_layout_overrides",
         "ai_provider",
         "ai_model",
     }
     for k, v in payload.items():
         if k in allowed:
             setattr(session, k, v)
+
+    if payload.get("wireless_pairing_id"):
+        from app.wireless_mic.manager import wireless_mic_manager
+
+        wireless_mic_manager.bind_lecture(str(payload["wireless_pairing_id"]), session.id, session.title)
 
     if payload.get("status") == "completed":
         session.end_time = datetime.now().strftime("%H:%M")
@@ -224,11 +265,16 @@ async def update_lecture_state(
             rep.syllabus_progress_pct = report_data.get("syllabus_progress_pct", 0.0)
         db.commit()
         await ws_manager.emit(session.id, "lecture_completed", {"session_id": session.id})
-    elif "layout_frozen" in payload:
+    elif any(k in payload for k in ("layout_frozen", "active_board_index", "manual_layout_overrides")):
         await ws_manager.emit(
             session.id,
             "layout_updated",
-            {"canonical_document": canonical, "layout_frozen": session.layout_frozen},
+            {
+                "canonical_document": canonical,
+                "layout_frozen": session.layout_frozen,
+                "active_board_index": int(getattr(session, "active_board_index", 0) or 0),
+                "manual_layout_overrides": getattr(session, "manual_layout_overrides", {}) or {},
+            },
         )
 
     subjects = {sub.id: sub for sub in db.query(Subject).all()}
@@ -249,41 +295,117 @@ def delete_lecture(session_id: str, db: Session = Depends(get_db)):
     return {"deleted": True, "session_id": session_id}
 
 
-@router.post("/{session_id}/audio-chunk")
-async def ingest_audio_chunk(
-    session_id: str,
-    chunk_index: int = Form(0),
-    start_sec: float = Form(0.0),
-    end_sec: float = Form(10.0),
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-):
-    session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
-    if not session:
-        raise HTTPException(status_code=404, detail="Lecture session not found.")
-
-    raw = await file.read()
-    try:
-        samples, sr = decode_wav_bytes(raw)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid WAV chunk: {exc}") from exc
-
-    samples_16k = resample_audio(samples, sr, 16000)
+async def process_lecture_audio_samples(
+    db: Session,
+    session: LectureSession,
+    samples_16k,
+    chunk_index: int,
+    start_sec: float,
+    end_sec: float,
+) -> dict[str, Any]:
+    """
+    Shared audio verification pipeline used across Laptop Mic, External Mic, and Wireless Phone Mic:
+    Audio Input -> Noise Suppression & VAD -> Registered Teacher Verification
+    -> Accepted Teacher Speech ONLY -> Faster-Whisper -> Lecture Intelligence -> SA-PCG.
+    """
     cleaned = suppress_noise(samples_16k, 16000, enabled=session.noise_suppression_enabled)
     metrics = detect_voice_activity(cleaned, 16000)
+
+    async def _sync_phone_verification(status: str, detail: str, level: float | None = None) -> None:
+        pid = getattr(session, "wireless_pairing_id", None)
+        if not pid:
+            return
+        from app.wireless_mic.manager import wireless_mic_manager
+
+        p = wireless_mic_manager.get(pid)
+        if p:
+            p.verification_status = status
+            p.verification_detail = detail
+            if level is not None:
+                p.audio_level = min(1.0, max(0.0, level))
+            await wireless_mic_manager.broadcast_status(pid)
 
     profile = (
         db.query(SpeakerProfile).filter(SpeakerProfile.id == session.speaker_profile_id).first()
         if session.speaker_profile_id
         else None
     )
+    filtering_effective = bool(session.teacher_voice_filtering and not getattr(session, "manual_speaker_fallback", False))
+
+    if not metrics.has_speech:
+        db.add(
+            AudioSegmentMetadata(
+                session_id=session.id,
+                chunk_index=chunk_index,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                sample_rate=16000,
+                rms_level=metrics.rms_level,
+                noise_floor=metrics.noise_floor,
+                vad_speech_ratio=metrics.vad_speech_ratio,
+                speaker_label="uncertain",
+                speaker_confidence=0.0,
+                file_path="",
+            )
+        )
+        session.actual_duration_sec = max(session.actual_duration_sec, int(round(end_sec)))
+        db.commit()
+        await _sync_phone_verification("no_teacher_speech", "No speech activity detected.", metrics.rms_level * 5.0)
+        await ws_manager.emit(
+            session.id,
+            "speaker_verification_status",
+            {
+                "status": "no_teacher_speech",
+                "speaker_label": "none",
+                "confidence": 0.0,
+                "reason": "No speech activity detected.",
+            },
+        )
+        await ws_manager.emit(
+            session.id,
+            "audio_status",
+            {
+                "rms_level": metrics.rms_level,
+                "noise_floor": metrics.noise_floor,
+                "snr_db": metrics.snr_db,
+                "vad_speech_ratio": metrics.vad_speech_ratio,
+                "has_speech": False,
+                "speaker_label": "none",
+                "speaker_confidence": 0.0,
+                "verification_status": "no_teacher_speech",
+            },
+        )
+        return {
+            "processed": True,
+            "has_speech": False,
+            "ignored": True,
+            "verification_status": "no_teacher_speech",
+            "stt_available": stt_engine.status()["installed"],
+        }
+
+    await ws_manager.emit(
+        session.id,
+        "speaker_verification_status",
+        {"status": "verifying_speaker", "start_sec": start_sec, "end_sec": end_sec},
+    )
+
     speaker_res = verify_teacher_speaker(
         cleaned,
-        profile.embedding_vector if profile else None,
+        profile.embedding_vector if (profile and profile.embedding_model == "harmonic-spectral-v2") else None,
         confidence_threshold=session.voice_confidence_threshold,
-        filtering_enabled=session.teacher_voice_filtering,
+        filtering_enabled=filtering_effective,
         sample_rate=16000,
     )
+    if getattr(session, "manual_speaker_fallback", False):
+        verification_status = "manual_fallback_active"
+    elif session.teacher_voice_filtering and (not profile or profile.embedding_model != "harmonic-spectral-v2"):
+        verification_status = "verification_unavailable"
+        if profile and profile.embedding_model != "harmonic-spectral-v2":
+            speaker_res.reason = "Legacy voiceprint detected. Please re-enroll your voice profile for v2 verification."
+    elif speaker_res.speaker_label == "teacher":
+        verification_status = "registered_teacher_verified"
+    else:
+        verification_status = "unregistered_voice_ignored"
 
     db.add(
         AudioSegmentMetadata(
@@ -303,6 +425,7 @@ async def ingest_audio_chunk(
     session.actual_duration_sec = max(session.actual_duration_sec, int(round(end_sec)))
     db.commit()
 
+    await _sync_phone_verification(verification_status, speaker_res.reason, metrics.rms_level * 5.0)
     await ws_manager.emit(
         session.id,
         "audio_status",
@@ -314,37 +437,70 @@ async def ingest_audio_chunk(
             "has_speech": metrics.has_speech,
             "speaker_label": speaker_res.speaker_label,
             "speaker_confidence": speaker_res.confidence,
+            "verification_status": verification_status,
+            "overlap_suspected": speaker_res.overlap_suspected,
+        },
+    )
+    await ws_manager.emit(
+        session.id,
+        "speaker_verification_status",
+        {
+            "status": verification_status,
+            "speaker_label": speaker_res.speaker_label,
+            "confidence": speaker_res.confidence,
+            "overlap_suspected": speaker_res.overlap_suspected,
+            "reason": speaker_res.reason,
+            "start_sec": start_sec,
+            "end_sec": end_sec,
         },
     )
 
-    if not metrics.has_speech:
-        return {"processed": True, "has_speech": False, "stt_available": stt_engine.status()["installed"]}
-
-    if speaker_res.speaker_label == "teacher":
-        await ws_manager.emit(
-            session.id,
-            "teacher_speech_detected",
-            {"confidence": speaker_res.confidence, "start_sec": start_sec, "end_sec": end_sec},
-        )
-    elif speaker_res.is_uncertain:
+    if filtering_effective and speaker_res.speaker_label != "teacher":
         await ws_manager.emit(
             session.id,
             "speaker_uncertain",
             {
                 "speaker_label": speaker_res.speaker_label,
                 "confidence": speaker_res.confidence,
+                "verification_status": verification_status,
+                "overlap_suspected": speaker_res.overlap_suspected,
+                "reason": speaker_res.reason,
                 "start_sec": start_sec,
                 "end_sec": end_sec,
             },
         )
+        return {
+            "processed": True,
+            "has_speech": True,
+            "ignored": True,
+            "verification_status": verification_status,
+            "speaker": {
+                "label": speaker_res.speaker_label,
+                "confidence": speaker_res.confidence,
+                "is_uncertain": speaker_res.is_uncertain,
+                "overlap_suspected": speaker_res.overlap_suspected,
+                "reason": speaker_res.reason,
+            },
+            "stt_available": stt_engine.status()["installed"],
+        }
 
-    stt_res = stt_engine.transcribe(cleaned, 16000, language=session.language)
+    await ws_manager.emit(
+        session.id,
+        "teacher_speech_detected",
+        {"confidence": speaker_res.confidence, "start_sec": start_sec, "end_sec": end_sec},
+    )
+
+    stt_samples = speaker_res.filtered_teacher_samples if speaker_res.filtered_teacher_samples is not None else cleaned
+    stt_t0 = time.perf_counter()
+    stt_res = stt_engine.transcribe(stt_samples, 16000, language=session.language)
+    record_latency(db, "stt", (time.perf_counter() - stt_t0) * 1000.0, session.id)
     if not stt_res.available:
         return {
             "processed": True,
             "has_speech": True,
             "stt_available": False,
             "stt_message": stt_res.message,
+            "verification_status": verification_status,
             "speaker": {
                 "label": speaker_res.speaker_label,
                 "confidence": speaker_res.confidence,
@@ -360,7 +516,13 @@ async def ingest_audio_chunk(
     )
     deduped = deduplicate_overlap_transcript(last_seg.original_text if last_seg else "", stt_res.text)
     if not deduped:
-        return {"processed": True, "has_speech": True, "stt_available": True, "deduplicated_empty": True}
+        return {
+            "processed": True,
+            "has_speech": True,
+            "stt_available": True,
+            "deduplicated_empty": True,
+            "verification_status": verification_status,
+        }
 
     seg = TranscriptSegment(
         session_id=session.id,
@@ -394,15 +556,41 @@ async def ingest_audio_chunk(
     if speaker_res.speaker_label == "teacher":
         should_run, window_text = should_trigger_generation(session.id, deduped)
         if should_run:
-            generated = await process_transcript_window(db, session, window_text, end_sec)
+            generated = await process_transcript_window(
+                db, session, window_text, end_sec, transcript_segment_id=seg.id
+            )
 
     return {
         "processed": True,
         "has_speech": True,
         "stt_available": True,
+        "verification_status": verification_status,
         "segment": seg_payload,
         "generated": generated,
     }
+
+
+@router.post("/{session_id}/audio-chunk")
+async def ingest_audio_chunk(
+    session_id: str,
+    chunk_index: int = Form(0),
+    start_sec: float = Form(0.0),
+    end_sec: float = Form(10.0),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Lecture session not found.")
+
+    raw = await file.read()
+    try:
+        samples, sr = decode_wav_bytes(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid WAV chunk: {exc}") from exc
+
+    samples_16k = resample_audio(samples, sr, 16000)
+    return await process_lecture_audio_samples(db, session, samples_16k, chunk_index, start_sec, end_sec)
 
 
 @router.post("/{session_id}/transcript")
@@ -462,7 +650,9 @@ async def ingest_transcript_text(
     if req.trigger_ai and not is_uncertain:
         should_run, window_text = should_trigger_generation(session.id, deduped)
         if should_run:
-            generated = await process_transcript_window(db, session, window_text, req.end_sec)
+            generated = await process_transcript_window(
+                db, session, window_text, req.end_sec, transcript_segment_id=seg.id
+            )
 
     return {"segment": seg_payload, "generated": generated}
 
@@ -479,10 +669,14 @@ async def trigger_generation_now(session_id: str, db: Session = Depends(get_db))
         window = " ".join(pending).strip()
         session_cache.set_json(buf_key, [], ttl_sec=7200)
     else:
+        seg_query = db.query(TranscriptSegment).filter(TranscriptSegment.session_id == session_id)
+        if session.teacher_voice_filtering and not getattr(session, "manual_speaker_fallback", False):
+            seg_query = seg_query.filter(
+                TranscriptSegment.speaker_label == "teacher",
+                TranscriptSegment.is_uncertain.is_(False),
+            )
         recent = (
-            db.query(TranscriptSegment)
-            .filter(TranscriptSegment.session_id == session_id)
-            .order_by(TranscriptSegment.chunk_index.desc())
+            seg_query.order_by(TranscriptSegment.chunk_index.desc())
             .limit(4)
             .all()
         )

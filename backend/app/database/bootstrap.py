@@ -135,12 +135,18 @@ def seed_defaults(db: Session) -> None:
                 existing.encrypted_api_key = vault.encrypt(item["api_key"])
             if item["provider"] == "gemini" and existing.default_model == "gemini-2.5-flash":
                 existing.default_model = "gemini-3.5-flash-lite"
+            if item["provider"] == "groq" and existing.default_model == "llama-3.3-70b-versatile":
+                existing.default_model = "openai/gpt-oss-120b"
 
-    # Upgrade deprecated Gemini 2.5 Flash model on existing sessions automatically
+    # Upgrade deprecated Gemini/Groq models on existing sessions automatically
     db.query(LectureSession).filter(
         LectureSession.ai_provider == "gemini",
         LectureSession.ai_model == "gemini-2.5-flash",
     ).update({LectureSession.ai_model: "gemini-3.5-flash-lite"})
+    db.query(LectureSession).filter(
+        LectureSession.ai_provider == "groq",
+        LectureSession.ai_model == "llama-3.3-70b-versatile",
+    ).update({LectureSession.ai_model: "openai/gpt-oss-120b"})
     db.commit()
 
 

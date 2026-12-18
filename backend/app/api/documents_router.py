@@ -20,7 +20,11 @@ from app.database.models import (
 )
 from app.database.session import get_db
 from app.lecture.intelligence import rebuild_canonical_document
-from app.pdf.generator import generate_lecture_notes_pdf, save_diagram_png_from_data_url
+from app.pdf.generator import (
+    generate_lecture_notes_pdf,
+    generate_visualizations_pdf,
+    save_diagram_png_from_data_url,
+)
 from app.reports.generator import build_lecture_report_data, export_report_csv, export_report_pdf
 from app.security.crypto import KeyVault, sanitize_filename
 from app.websocket.manager import ws_manager
@@ -85,6 +89,84 @@ async def generate_lecture_pdf(
     return {
         "id": pdf_row.id,
         "session_id": pdf_row.session_id,
+        "title": pdf_row.title,
+        "page_count": pdf_row.page_count,
+        "file_size_bytes": pdf_row.file_size_bytes,
+        "file_path": pdf_row.file_path,
+        "created_at": pdf_row.created_at.isoformat() if pdf_row.created_at else "",
+    }
+
+
+@router.post("/lectures/{session_id}/export-visualizations-pdf")
+async def export_visualizations_pdf(
+    session_id: str,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+):
+    """Generates a standalone landscape presentation PDF with each visualization board on its own page."""
+    session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Lecture session not found.")
+
+    payload = payload or {}
+    canonical = rebuild_canonical_document(db, session)
+
+    diagram_images: dict[str, Path] = {}
+    for cid, data_url in (payload.get("diagram_pngs") or {}).items():
+        saved = save_diagram_png_from_data_url(session_id, str(cid), str(data_url))
+        if saved:
+            diagram_images[str(cid)] = saved
+
+    board_images: list[dict[str, Any]] = []
+    for idx, b in enumerate(payload.get("boards") or []):
+        data_url = str(b.get("png_data_url") or "")
+        saved = save_diagram_png_from_data_url(session_id, f"board_{idx}", data_url) if data_url else None
+        if saved:
+            board_images.append(
+                {
+                    "title": str(b.get("title") or b.get("topic") or f"Board {idx + 1}"),
+                    "image_path": saved,
+                }
+            )
+
+    settings = get_settings()
+    app_cfg = db.query(ApplicationSettings).filter(ApplicationSettings.id == 1).first()
+    doc_cfg = (app_cfg.settings_json or {}).get("document", {}) if app_cfg else {}
+
+    safe_title = sanitize_filename(session.title).replace(".pdf", "")
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    out_path = settings.resolved_storage_dir / "generated_pdfs" / f"{safe_title}_visualizations_{ts}.pdf"
+
+    _, page_count = generate_visualizations_pdf(
+        canonical=canonical,
+        output_path=out_path,
+        board_images=board_images,
+        diagram_images=diagram_images,
+        page_size_name=str(doc_cfg.get("page_size", "A4")),
+    )
+
+    pdf_row = PDFDocument(
+        session_id=session.id,
+        doc_kind="visualizations",
+        title=f"{session.title} — Visualizations",
+        file_path=str(out_path),
+        page_count=page_count,
+        file_size_bytes=out_path.stat().st_size,
+    )
+    db.add(pdf_row)
+    db.commit()
+    db.refresh(pdf_row)
+
+    await ws_manager.emit(
+        session_id,
+        "pdf_generation_status",
+        {"status": "ready", "pdf_id": pdf_row.id, "doc_kind": "visualizations", "page_count": page_count},
+    )
+
+    return {
+        "id": pdf_row.id,
+        "session_id": pdf_row.session_id,
+        "doc_kind": pdf_row.doc_kind,
         "title": pdf_row.title,
         "page_count": pdf_row.page_count,
         "file_size_bytes": pdf_row.file_size_bytes,

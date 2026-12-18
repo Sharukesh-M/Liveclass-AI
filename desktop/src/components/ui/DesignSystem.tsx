@@ -349,15 +349,27 @@ export const ConfirmationDialog: React.FC<{
   message: string;
   confirmLabel?: string;
   danger?: boolean;
+  loading?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
-}> = ({ open, title, message, confirmLabel = 'Confirm', danger = true, onConfirm, onCancel }) => (
-  <Modal open={open} title={title} onClose={onCancel} maxWidthClass="max-w-md">
+}> = ({
+  open,
+  title,
+  message,
+  confirmLabel = 'Confirm',
+  danger = true,
+  loading = false,
+  onConfirm,
+  onCancel,
+}) => (
+  <Modal open={open} title={title} onClose={() => !loading && onCancel()} maxWidthClass="max-w-md">
     <p className="text-sm text-ink-secondary leading-relaxed">{message}</p>
     <div className="mt-6 flex justify-end gap-3">
-      <SecondaryButton onClick={onCancel}>Cancel</SecondaryButton>
-      <PrimaryButton accent={danger ? 'red' : 'rose'} onClick={onConfirm}>
-        {confirmLabel}
+      <SecondaryButton onClick={onCancel} disabled={loading}>
+        Cancel
+      </SecondaryButton>
+      <PrimaryButton accent={danger ? 'red' : 'rose'} onClick={onConfirm} disabled={loading}>
+        {loading ? 'Processing...' : confirmLabel}
       </PrimaryButton>
     </div>
   </Modal>

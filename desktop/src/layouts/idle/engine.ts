@@ -105,6 +105,26 @@ function isValidTemplate(name: string): boolean {
 }
 
 /**
+ * Module E Visual Budget:
+ * Prevents the projector display from becoming overcrowded by prioritizing
+ * the currently discussed / highest-priority sections up to `maxCards`
+ * while returning collapsed earlier sections for optional teacher expansion.
+ */
+export function applyVisualBudget(
+  sections: CanonicalSection[],
+  maxCards = 3,
+): { visible: CanonicalSection[]; collapsedEarlier: CanonicalSection[] } {
+  if (!sections || sections.length <= maxCards) {
+    return { visible: sections || [], collapsedEarlier: [] };
+  }
+  const splitIdx = Math.max(0, sections.length - maxCards);
+  return {
+    visible: sections.slice(splitIdx),
+    collapsedEarlier: sections.slice(0, splitIdx),
+  };
+}
+
+/**
  * Paginates sections cleanly without shrinking text or overlapping content.
  * Each page has a maximum weight capacity of 4 units.
  */

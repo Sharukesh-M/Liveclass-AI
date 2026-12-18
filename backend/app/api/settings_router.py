@@ -17,6 +17,7 @@ from app.database.models import AIProviderConfiguration, ApplicationSettings
 from app.database.session import check_db_health, get_db
 from app.memory.session_cache import session_cache
 from app.security.crypto import KeyVault, mask_secret
+from app.utils.metrics import compute_latency_summary
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -212,6 +213,7 @@ def get_system_diagnostics(db: Session = Depends(get_db)):
         "cache": {"mode": session_cache.backend_mode()},
         "storage": storage,
         "providers": providers,
+        "latency_metrics": compute_latency_summary(db),
     }
 
 

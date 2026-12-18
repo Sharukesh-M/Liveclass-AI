@@ -17,7 +17,7 @@ from app.audio.pipeline import (
 from app.config import get_settings
 from app.database.models import SpeakerProfile
 from app.database.session import get_db
-from app.speaker.verifier import extract_voice_embedding, verify_teacher_speaker
+from app.speaker.verifier import extract_voice_embedding, validate_enrollment_audio, verify_teacher_speaker
 from app.stt.whisper_engine import stt_engine
 from app.utils.logger import get_logger
 
@@ -68,6 +68,9 @@ def list_voice_profiles(db: Session = Depends(get_db)):
             "consent_timestamp": p.consent_timestamp.isoformat() if p.consent_timestamp else None,
             "embedding_model": p.embedding_model,
             "sample_duration_sec": p.sample_duration_sec,
+            "enrollment_snr_db": p.enrollment_snr_db,
+            "voiced_duration_sec": p.voiced_duration_sec,
+            "quality_score": p.quality_score,
             "created_at": p.created_at.isoformat() if p.created_at else "",
         }
         for p in profiles
@@ -94,24 +97,24 @@ async def enroll_teacher_voice(
         raise HTTPException(status_code=400, detail=f"Invalid WAV audio sample: {exc}") from exc
 
     samples_16k = resample_audio(samples, sr, 16000)
-    duration = len(samples_16k) / 16000.0
-    if duration < 1.5:
-        raise HTTPException(status_code=400, detail="Please record at least 2 seconds of clear speech.")
-
     cleaned = suppress_noise(samples_16k, 16000, enabled=True)
-    embedding = extract_voice_embedding(cleaned, 16000)
+    quality = validate_enrollment_audio(cleaned, 16000)
+    if not quality["valid"]:
+        raise HTTPException(status_code=400, detail=str(quality["reason"]))
 
-    voice_dir = get_settings().resolved_storage_dir / "voice_profiles"
-    voice_dir.mkdir(parents=True, exist_ok=True)
+    embedding = extract_voice_embedding(cleaned, 16000)
 
     profile = SpeakerProfile(
         teacher_name=teacher_name.strip(),
         consent_given=True,
         consent_timestamp=datetime.now(timezone.utc),
-        embedding_model="spectral-mfcc-v1",
+        embedding_model="harmonic-spectral-v2",
         embedding_vector=embedding,
-        sample_duration_sec=round(duration, 2),
-        sample_path="",
+        sample_duration_sec=float(quality["duration_sec"]),
+        enrollment_snr_db=float(quality["snr_db"]),
+        voiced_duration_sec=float(quality["voiced_duration_sec"]),
+        quality_score=float(quality["quality_score"]),
+        sample_path="",  # Never retain unnecessary raw audio recordings
     )
     db.add(profile)
     db.commit()
@@ -123,6 +126,62 @@ async def enroll_teacher_voice(
         "consent_given": profile.consent_given,
         "embedding_model": profile.embedding_model,
         "sample_duration_sec": profile.sample_duration_sec,
+        "enrollment_snr_db": profile.enrollment_snr_db,
+        "voiced_duration_sec": profile.voiced_duration_sec,
+        "quality_score": profile.quality_score,
+    }
+
+
+@router.put("/voice-profiles/{profile_id}")
+async def reenroll_teacher_voice(
+    profile_id: str,
+    consent_given: bool = Form(True),
+    teacher_name: str | None = Form(None),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    profile = db.query(SpeakerProfile).filter(SpeakerProfile.id == profile_id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Voice profile not found.")
+    if not consent_given:
+        raise HTTPException(status_code=400, detail="Explicit teacher consent is required for voice re-enrollment.")
+
+    raw = await file.read()
+    try:
+        samples, sr = decode_wav_bytes(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid WAV audio sample: {exc}") from exc
+
+    samples_16k = resample_audio(samples, sr, 16000)
+    cleaned = suppress_noise(samples_16k, 16000, enabled=True)
+    quality = validate_enrollment_audio(cleaned, 16000)
+    if not quality["valid"]:
+        raise HTTPException(status_code=400, detail=str(quality["reason"]))
+
+    embedding = extract_voice_embedding(cleaned, 16000)
+    if teacher_name and teacher_name.strip():
+        profile.teacher_name = teacher_name.strip()
+    profile.consent_given = True
+    profile.consent_timestamp = datetime.now(timezone.utc)
+    profile.embedding_model = "harmonic-spectral-v2"
+    profile.embedding_vector = embedding
+    profile.sample_duration_sec = float(quality["duration_sec"])
+    profile.enrollment_snr_db = float(quality["snr_db"])
+    profile.voiced_duration_sec = float(quality["voiced_duration_sec"])
+    profile.quality_score = float(quality["quality_score"])
+    profile.sample_path = ""
+    db.commit()
+    db.refresh(profile)
+
+    return {
+        "id": profile.id,
+        "teacher_name": profile.teacher_name,
+        "consent_given": profile.consent_given,
+        "embedding_model": profile.embedding_model,
+        "sample_duration_sec": profile.sample_duration_sec,
+        "enrollment_snr_db": profile.enrollment_snr_db,
+        "voiced_duration_sec": profile.voiced_duration_sec,
+        "quality_score": profile.quality_score,
     }
 
 
@@ -161,4 +220,7 @@ async def verify_voice_sample(
         "confidence": res.confidence,
         "is_uncertain": res.is_uncertain,
         "model_used": res.model_used,
+        "status_code": res.status_code,
+        "reason": res.reason,
+        "overlap_suspected": res.overlap_suspected,
     }

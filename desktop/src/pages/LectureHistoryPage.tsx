@@ -1,18 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Clock, Download, FileText, History, Radio, Trash2 } from 'lucide-react';
+import { Calendar, Clock, Download, FileText, History, Image as ImageIcon, Radio, Trash2 } from 'lucide-react';
 import {
   ConfirmationDialog,
   DataTable,
   EmptyState,
   FilterDropdown,
   LoadingState,
+  Modal,
+  PrimaryButton,
   SearchBar,
   SecondaryButton,
   StatusBadge,
 } from '@/components/ui/DesignSystem';
 import { useToast } from '@/components/ui/ToastContext';
+import { composeBoardPages, type BoardPage, type LayoutTemplateKind } from '@/layouts/idle/engine';
 import { api, getApiBaseUrl } from '@/services/api';
-import type { LectureSummary, SubjectItem } from '@/types/liveclass';
+import type { CanonicalLectureDocument, LectureSummary, SubjectItem } from '@/types/liveclass';
+import {
+  collectDiagramPngsForDocument,
+  downloadBlobFile,
+  renderBoardToPng,
+} from '@/utils/visualizationExport';
 
 interface LectureHistoryPageProps {
   initialSearch?: string;
@@ -31,6 +39,12 @@ export const LectureHistoryPage: React.FC<LectureHistoryPageProps> = ({
   const [subjectFilter, setSubjectFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<LectureSummary | null>(null);
+  const [vizModalLecture, setVizModalLecture] = useState<{
+    lecture: LectureSummary;
+    doc: CanonicalLectureDocument;
+    boards: BoardPage[];
+  } | null>(null);
+  const [vizLoading, setVizLoading] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -132,13 +146,38 @@ export const LectureHistoryPage: React.FC<LectureHistoryPageProps> = ({
                 type="button"
                 onClick={async () => {
                   const pdf = await api.generateLecturePdf(lec.id);
-                  notify('success', 'PDF Ready', pdf.title);
+                  notify('success', 'Lecture Review PDF Ready', pdf.title);
                   window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
                 }}
-                title="Generate & Download PDF"
-                className="rounded-lg border border-brand-teaRose p-1.5 text-brand-roseGold hover:bg-brand-blush"
+                title="Download Lecture Review"
+                className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose px-2 py-1 text-[11px] font-medium text-brand-roseGold hover:bg-brand-blush"
               >
-                <Download className="h-3.5 w-3.5" />
+                <Download className="h-3 w-3" />
+                Review
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const detail = await api.getLectureDetail(lec.id);
+                    const raw = (detail.canonical_document.sections || []).filter(
+                      (s) => s.approval_status !== 'rejected',
+                    );
+                    const overrides = (detail.session.manual_layout_overrides || {}) as Record<
+                      string,
+                      LayoutTemplateKind
+                    >;
+                    const bds = composeBoardPages(raw, 1280, overrides);
+                    setVizModalLecture({ lecture: lec, doc: detail.canonical_document, boards: bds });
+                  } catch (err) {
+                    notify('error', 'Failed to load visualizations', err instanceof Error ? err.message : '');
+                  }
+                }}
+                title="Download Visualizations (PNG / Landscape PDF)"
+                className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose px-2 py-1 text-[11px] font-medium text-ink-primary hover:bg-brand-blush"
+              >
+                <ImageIcon className="h-3 w-3 text-brand-roseGold" />
+                Visuals
               </button>
               <button
                 type="button"
@@ -178,6 +217,95 @@ export const LectureHistoryPage: React.FC<LectureHistoryPageProps> = ({
           await load();
         }}
       />
+
+      <Modal
+        open={Boolean(vizModalLecture)}
+        title={`Download Visualizations — ${vizModalLecture?.lecture.title || ''}`}
+        onClose={() => setVizModalLecture(null)}
+      >
+        {vizModalLecture && (
+          <div className="space-y-4">
+            <PrimaryButton
+              disabled={vizLoading || vizModalLecture.boards.length === 0}
+              onClick={async () => {
+                setVizLoading(true);
+                try {
+                  const diagramPngs = await collectDiagramPngsForDocument(vizModalLecture.doc);
+                  const boardPayloads = [];
+                  for (const b of vizModalLecture.boards) {
+                    const rendered = await renderBoardToPng(
+                      vizModalLecture.doc,
+                      b,
+                      vizModalLecture.boards.length,
+                      diagramPngs,
+                    );
+                    boardPayloads.push({
+                      title: rendered.title,
+                      topic: rendered.topic,
+                      png_data_url: rendered.dataUrl,
+                    });
+                  }
+                  const pdf = await api.exportVisualizationsPdf(vizModalLecture.lecture.id, {
+                    boards: boardPayloads,
+                    diagram_pngs: diagramPngs,
+                  });
+                  notify('success', 'Visualizations PDF Ready', `${pdf.page_count} landscape pages`);
+                  window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+                } catch (err) {
+                  notify('error', 'Export Failed', err instanceof Error ? err.message : '');
+                } finally {
+                  setVizLoading(false);
+                }
+              }}
+              className="w-full justify-center text-xs"
+            >
+              <Download className="h-4 w-4" />
+              {vizLoading
+                ? 'Generating Visualizations PDF...'
+                : `Download All Boards (${vizModalLecture.boards.length} Landscape PDF)`}
+            </PrimaryButton>
+
+            {vizModalLecture.boards.length === 0 ? (
+              <p className="text-xs text-ink-muted">No visualization boards found in this session.</p>
+            ) : (
+              <div className="max-h-56 overflow-y-auto space-y-1.5">
+                {vizModalLecture.boards.map((b, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-brand-teaRose/60 bg-white px-3 py-2 text-xs"
+                  >
+                    <span className="font-medium text-ink-primary truncate">
+                      Board {b.pageNumber}: {b.sections[0]?.section?.title || b.topic}
+                    </span>
+                    <SecondaryButton
+                      disabled={vizLoading}
+                      onClick={async () => {
+                        setVizLoading(true);
+                        try {
+                          const diagramPngs = await collectDiagramPngsForDocument(vizModalLecture.doc);
+                          const rendered = await renderBoardToPng(
+                            vizModalLecture.doc,
+                            b,
+                            vizModalLecture.boards.length,
+                            diagramPngs,
+                          );
+                          downloadBlobFile(rendered.blob, rendered.filename);
+                          notify('success', `Board ${b.pageNumber} PNG Downloaded`, rendered.filename);
+                        } finally {
+                          setVizLoading(false);
+                        }
+                      }}
+                      className="text-[11px] py-1 px-2.5 shrink-0"
+                    >
+                      PNG
+                    </SecondaryButton>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

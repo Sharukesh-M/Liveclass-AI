@@ -13,6 +13,8 @@ from app.database.models import DocumentChunk, Subject, Syllabus, Topic, Unit, U
 from app.database.session import get_db
 from app.rag.hybrid_rag import hybrid_rag
 from app.rag.pdf_ingest import extract_pdf_chunks, extract_syllabus_topics
+from app.sapcg.graph_builder import build_initial_concept_graph
+from app.sapcg.questions import ingest_question_paper_pdf
 from app.security.crypto import validate_and_save_upload
 from app.utils.logger import get_logger
 
@@ -213,6 +215,8 @@ async def upload_subject_document(
     title: str = Form(""),
     unit_id: str = Form(""),
     chapter: str = Form(""),
+    exam_year: str = Form(""),
+    exam_term: str = Form(""),
     db: Session = Depends(get_db),
 ):
     subject = db.query(Subject).filter(Subject.id == subject_id).first()
@@ -289,6 +293,19 @@ async def upload_subject_document(
                     for t_idx, t_title in enumerate(u_item.get("topics", [])):
                         db.add(Topic(unit_id=new_unit.id, title=str(t_title), order_index=t_idx))
         db.commit()
+
+        # Module A / Module G integration
+        if doc_type in ("syllabus", "textbook", "notes", "reference"):
+            build_initial_concept_graph(db, subject_id)
+        elif doc_type == "question_paper":
+            ingest_question_paper_pdf(
+                db=db,
+                subject=subject,
+                document=doc,
+                pdf_path=saved_path,
+                exam_year=exam_year,
+                exam_term=exam_term,
+            )
     except Exception as exc:
         logger.exception("PDF indexing failed for doc=%s", doc.id)
         doc.indexing_status = "failed"

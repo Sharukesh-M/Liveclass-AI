@@ -383,24 +383,43 @@ export const SettingsPage: React.FC<{ onSettingsSaved?: () => void }> = ({ onSet
               {profiles.map((p) => (
                 <div
                   key={p.id}
-                  className="flex items-center justify-between rounded-xl border border-brand-teaRose/60 px-4 py-2.5 text-sm"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-teaRose/60 px-4 py-2.5 text-sm"
                 >
                   <div>
                     <span className="font-semibold text-ink-primary">{p.teacher_name}</span>
                     <span className="ml-2 text-xs text-ink-muted">
-                      {p.embedding_model} · {p.sample_duration_sec}s
+                      {p.embedding_model} · {p.voiced_duration_sec ?? p.sample_duration_sec}s voiced · SNR{' '}
+                      {p.enrollment_snr_db ?? '-'} dB · Quality {Math.round((p.quality_score || 0) * 100)}%
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.deleteVoiceProfile(p.id);
-                      await load();
-                    }}
-                    className="text-brand-radicalRed hover:opacity-75"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <SecondaryButton
+                      type="button"
+                      onClick={async () => {
+                        if (!voiceConsent) {
+                          notify('error', 'Consent Required', 'Check the consent box above before re-enrolling.');
+                          return;
+                        }
+                        const wav = await recorder.recordOneShot(3500);
+                        await api.reenrollVoiceProfile(p.id, true, wav, p.teacher_name);
+                        await load();
+                        notify('success', 'Voice Re-enrolled', `Updated speaker embedding for ${p.teacher_name}`);
+                      }}
+                      className="text-xs py-1"
+                    >
+                      Re-enroll
+                    </SecondaryButton>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteVoiceProfile(p.id);
+                        await load();
+                      }}
+                      className="text-brand-radicalRed hover:opacity-75"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
