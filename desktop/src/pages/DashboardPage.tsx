@@ -25,6 +25,7 @@ import {
   StatusBadge,
   SubjectCard,
 } from '@/components/ui/DesignSystem';
+import { TeacherOnboardingWizard } from '@/components/onboarding/TeacherOnboardingWizard';
 import { api, getApiBaseUrl } from '@/services/api';
 import type { DashboardSummary, PageId } from '@/types/liveclass';
 
@@ -44,6 +45,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
 
   const load = async (attempt = 0) => {
     if (attempt === 0) setLoading(true);
@@ -90,15 +92,30 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </p>
         </div>
 
-        <PrimaryButton
-          accent="red"
-          onClick={() => onNavigate('new-lecture')}
-          className="px-5 py-3 text-sm shrink-0"
-        >
-          <Plus className="h-4 w-4" />
-          Start New Lecture
-        </PrimaryButton>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <SecondaryButton
+            onClick={() => setOnboardingOpen(true)}
+            className="px-4 py-3 text-sm"
+          >
+            <Sparkles className="h-4 w-4 text-brand-roseGold" />
+            Guided Setup (6 Steps)
+          </SecondaryButton>
+          <PrimaryButton
+            accent="red"
+            onClick={() => onNavigate('new-lecture')}
+            className="px-5 py-3 text-sm"
+          >
+            <Plus className="h-4 w-4" />
+            Start New Lecture
+          </PrimaryButton>
+        </div>
       </div>
+
+      <TeacherOnboardingWizard
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        onNavigate={onNavigate}
+      />
 
       {/* KPI Stat Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">

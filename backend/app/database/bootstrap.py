@@ -73,6 +73,17 @@ DEFAULT_APP_SETTINGS = {
         "cloud_ai_warning": True,
         "store_transcript_history": True,
     },
+    "teacher_preferences": {
+        "visualization_mode": "automatic",
+        "preferred_viz_style": "concept_map",
+        "auto_zoom_enabled": True,
+        "content_density": "balanced",
+        "text_size": "large",
+        "display_layout": "hybrid",
+        "voice_command_sensitivity": 0.72,
+        "transition_speed": "smooth",
+        "auto_confirm_concept_completion": False,
+    },
 }
 
 

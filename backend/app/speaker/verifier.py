@@ -138,20 +138,84 @@ def validate_enrollment_audio(
     }
 
 
-def _try_ecapa_tdnn_embedding(samples: np.ndarray, sample_rate: int = 16000) -> list[float] | None:
+_ECAPA_CLASSIFIER: Any = None
+_ECAPA_TRIED: bool = False
+
+
+def _get_ecapa_classifier() -> Any:
     """
-    Uses locally cached SpeechBrain ECAPA-TDNN weights if explicitly placed under
-    `storage/models/ecapa-tdnn` without performing unexpected network downloads.
+    Lazily loads the local SpeechBrain ECAPA-TDNN speaker encoder cached under
+    `storage/models/ecapa-tdnn`. Skipped in pytest runs to keep unit tests offline/fast.
     """
+    global _ECAPA_CLASSIFIER, _ECAPA_TRIED
+    if _ECAPA_CLASSIFIER is not None:
+        return _ECAPA_CLASSIFIER
+    if _ECAPA_TRIED:
+        return None
+    _ECAPA_TRIED = True
     try:
+        import os
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return None
         model_dir = get_settings().resolved_storage_dir / "models" / "ecapa-tdnn"
         if not (model_dir / "hyperparams.yaml").exists():
             return None
-        import torch  # type: ignore
         from speechbrain.inference.speaker import EncoderClassifier  # type: ignore
 
-        classifier = EncoderClassifier.from_hparams(source=str(model_dir), savedir=str(model_dir))
-        tensor = torch.tensor(samples, dtype=torch.float32).unsqueeze(0)
+        _ECAPA_CLASSIFIER = EncoderClassifier.from_hparams(
+            source=str(model_dir),
+            savedir=str(model_dir),
+            run_opts={"device": "cpu"},
+        )
+        logger.info("Loaded local ECAPA-TDNN speaker verifier from %s", model_dir)
+    except Exception as exc:
+        logger.warning("ECAPA-TDNN unavailable (%s); falling back to harmonic-spectral-v2.", exc)
+        _ECAPA_CLASSIFIER = None
+    return _ECAPA_CLASSIFIER
+
+
+def _extract_voiced_waveform(samples: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+    """
+    Concatenates only active speech segments (>= 25ms voiced energy) and gain-normalizes,
+    so silence gaps in a 10s chunk do not dilute neural ECAPA-TDNN embeddings.
+    """
+    if len(samples) < int(0.4 * sample_rate):
+        return samples.astype(np.float32)
+    frame_len = max(160, int(0.025 * sample_rate))
+    hop = max(160, int(0.025 * sample_rate))
+    n_frames = 1 + max(0, (len(samples) - frame_len) // hop)
+    if n_frames <= 2:
+        return samples.astype(np.float32)
+    energies = np.array(
+        [float(np.sqrt(np.mean(samples[i * hop : i * hop + frame_len] ** 2))) for i in range(n_frames)],
+        dtype=np.float32,
+    )
+    noise_floor = float(np.percentile(energies, 20))
+    speech_ref = float(np.percentile(energies, 92))
+    thresh = max(0.008, noise_floor * 2.0, speech_ref * 0.18)
+    chunks = [samples[i * hop : i * hop + frame_len] for i in range(n_frames) if energies[i] >= thresh]
+    if len(chunks) < 6:
+        out = samples.astype(np.float32)
+    else:
+        out = np.concatenate(chunks).astype(np.float32)
+    peak = float(np.percentile(np.abs(out), 99)) if len(out) else 0.0
+    if peak > 1e-4:
+        out = np.clip(out / (peak * 1.1), -1.0, 1.0)
+    return out
+
+
+def _try_ecapa_tdnn_embedding(samples: np.ndarray, sample_rate: int = 16000) -> list[float] | None:
+    """Extracts L2-normalized 192-D ECAPA-TDNN speaker embedding on active voiced audio."""
+    classifier = _get_ecapa_classifier()
+    if classifier is None:
+        return None
+    try:
+        import torch  # type: ignore
+
+        voiced_wav = _extract_voiced_waveform(samples, sample_rate)
+        if len(voiced_wav) < int(0.35 * sample_rate):
+            return None
+        tensor = torch.tensor(voiced_wav, dtype=torch.float32).unsqueeze(0)
         with torch.no_grad():
             emb = classifier.encode_batch(tensor).squeeze().cpu().numpy()
         norm = float(np.linalg.norm(emb))
@@ -160,6 +224,22 @@ def _try_ecapa_tdnn_embedding(samples: np.ndarray, sample_rate: int = 16000) -> 
         return [round(float(x), 6) for x in emb]
     except Exception:
         return None
+
+
+def extract_voice_embedding_with_model(
+    samples: np.ndarray,
+    sample_rate: int = 16000,
+    preferred_model: str | None = None,
+) -> tuple[str, list[float]]:
+    """
+    Uses 192-D neural ECAPA-TDNN when locally cached (unless 'harmonic-spectral-v2'
+    is explicitly requested), falling back cleanly to 40-D Harmonic-Spectral voiceprints.
+    """
+    if preferred_model != "harmonic-spectral-v2":
+        ecapa = _try_ecapa_tdnn_embedding(samples, sample_rate)
+        if ecapa is not None and len(ecapa) >= 128:
+            return "ecapa-tdnn-192", ecapa
+    return "harmonic-spectral-v2", extract_voice_embedding(samples, sample_rate)
 
 
 def extract_voice_embedding(samples: np.ndarray, sample_rate: int = 16000) -> list[float]:
@@ -247,15 +327,28 @@ def _cosine_similarity(probe: Sequence[float], ref: Sequence[float]) -> float:
 
 
 def _calibrated_confidence(cos: float) -> float:
-    """
-    Maps raw cosine similarity to sharp speaker verification confidence [0, 1] via power 2.2 curve:
-    - Matching enrolled voice (cos 0.82-1.0 across laptop or phone mics) maps to 0.65-1.00
-    - Simultaneous multi-speaker interference (cos <= 0.80) maps below 0.62 into uncertain
-    - Unregistered speakers (cos < 0.65) map below 0.39 and are cleanly rejected as 'other'
-    """
+    """Calibrated confidence [0, 1] for 40-D harmonic-spectral-v2 fallback."""
     if cos <= 0.0:
         return 0.0
     return round(max(0.0, min(1.0, cos**2.2)), 3)
+
+
+def _calibrated_ecapa_confidence(cos: float) -> float:
+    """
+    Maps SpeechBrain ECAPA-TDNN 192-D cosine similarity [-1, 1] into intuitive confidence [0, 1]:
+    - Different speakers (cos <= 0.22): < 0.45 -> cleanly rejected ('other'/'uncertain')
+    - Borderline / heavy overlap (0.22..0.35): 0.45..0.60 -> held for teacher awareness
+    - Enrolled teacher across mics & sentences (0.35..0.72+): 0.62..0.99 -> accepted
+    """
+    if cos <= 0.08:
+        return 0.0
+    if cos <= 0.22:
+        return round(0.42 * (cos - 0.08) / 0.14, 3)
+    if cos <= 0.35:
+        return round(0.42 + 0.19 * (cos - 0.22) / 0.13, 3)
+    if cos <= 0.72:
+        return round(0.61 + 0.34 * (cos - 0.35) / 0.37, 3)
+    return round(min(1.0, 0.95 + 0.05 * (cos - 0.72) / 0.28), 3)
 
 
 def verify_teacher_speaker(
@@ -304,16 +397,32 @@ def verify_teacher_speaker(
             teacher_speech_ratio=0.0,
         )
 
-    probe = extract_voice_embedding(samples, sample_rate)
-    cos = _cosine_similarity(probe, enrolled_embedding)
-    conf = _calibrated_confidence(cos)
+    use_ecapa = len(enrolled_embedding) >= 128 and _get_ecapa_classifier() is not None
+    active_model = "ecapa-tdnn-192" if use_ecapa else "harmonic-spectral-v2"
+
+    def _embed_and_score(seg: np.ndarray) -> float:
+        if use_ecapa:
+            emb = _try_ecapa_tdnn_embedding(seg, sample_rate)
+            if emb is not None:
+                return _calibrated_ecapa_confidence(_cosine_similarity(emb, enrolled_embedding))
+        probe = extract_voice_embedding(seg, sample_rate)
+        return _calibrated_confidence(_cosine_similarity(probe, enrolled_embedding))
+
+    if use_ecapa:
+        probe = _try_ecapa_tdnn_embedding(samples, sample_rate) or extract_voice_embedding(samples, sample_rate)
+        cos = _cosine_similarity(probe, enrolled_embedding)
+        conf = _calibrated_ecapa_confidence(cos) if len(probe) >= 128 else 0.0
+    else:
+        probe = extract_voice_embedding(samples, sample_rate)
+        cos = _cosine_similarity(probe, enrolled_embedding)
+        conf = _calibrated_confidence(cos)
 
     # Sub-window speaker consistency check for chunks >= 3.0s to catch alternating or overlapping voices
     overlap_suspected = False
     teacher_audio_out: np.ndarray | None = None
     teacher_ratio = 1.0 if conf >= confidence_threshold else 0.0
 
-    win_samples = int(1.8 * sample_rate)
+    win_samples = int(2.0 * sample_rate)
     hop_samples = int(1.0 * sample_rate)
     if len(samples) >= int(3.0 * sample_rate) and len(samples) > win_samples:
         teacher_chunks: list[np.ndarray] = []
@@ -324,32 +433,29 @@ def verify_teacher_speaker(
         for start in range(0, len(samples) - win_samples + 1, hop_samples):
             sub = samples[start : start + win_samples]
             sub_vad = detect_voice_activity(sub, sample_rate)
-            if not sub_vad.has_speech:
+            if not sub_vad.has_speech or sub_vad.vad_speech_ratio < 0.22:
                 continue
             active_windows += 1
-            sub_probe = extract_voice_embedding(sub, sample_rate)
-            sub_conf = _calibrated_confidence(_cosine_similarity(sub_probe, enrolled_embedding))
+            sub_conf = _embed_and_score(sub)
             if sub_conf >= confidence_threshold:
                 matched_windows += 1
                 teacher_chunks.append(sub)
-            elif sub_conf < max(0.35, confidence_threshold - 0.14):
+            elif sub_conf < max(0.32, confidence_threshold - 0.18):
                 rejected_windows += 1
 
         if active_windows >= 2:
             teacher_ratio = round(matched_windows / float(active_windows), 3)
             # Case A: Sequential mixed chunk (cleanly separable teacher windows alongside student windows)
             if matched_windows >= 1 and rejected_windows >= 1 and conf < confidence_threshold:
-                # Teacher spoke clearly in part of the chunk and student in another; gate to verified frames
                 if teacher_ratio >= 0.35 and len(teacher_chunks) >= 1:
                     teacher_audio_out = np.concatenate(teacher_chunks).astype(np.float32)
-                    gated_probe = extract_voice_embedding(teacher_audio_out, sample_rate)
-                    gated_conf = _calibrated_confidence(_cosine_similarity(gated_probe, enrolled_embedding))
+                    gated_conf = _embed_and_score(teacher_audio_out)
                     if gated_conf >= confidence_threshold:
                         return SpeakerVerificationResult(
                             speaker_label="teacher",
                             confidence=gated_conf,
                             is_uncertain=False,
-                            model_used="harmonic-spectral-v2",
+                            model_used=active_model,
                             status_code="registered_teacher_verified",
                             reason="Verified teacher speech isolated via speaker-aware time gating.",
                             overlap_suspected=False,
@@ -358,11 +464,9 @@ def verify_teacher_speaker(
                         )
                 overlap_suspected = True
             elif matched_windows == 0 and rejected_windows >= 1:
-                # None of the sub-windows matched the teacher
                 conf = min(conf, max(0.0, confidence_threshold - 0.18))
                 overlap_suspected = False
-            elif matched_windows >= 1 and rejected_windows > matched_windows and conf < confidence_threshold + 0.06:
-                # Sustained foreign speaker intrusion (majority of sub-windows rejected and marginal overall score)
+            elif matched_windows >= 1 and rejected_windows > matched_windows and conf < confidence_threshold - 0.02:
                 overlap_suspected = True
 
     if conf >= confidence_threshold and not overlap_suspected:
@@ -370,9 +474,9 @@ def verify_teacher_speaker(
             speaker_label="teacher",
             confidence=conf,
             is_uncertain=False,
-            model_used="harmonic-spectral-v2",
+            model_used=active_model,
             status_code="registered_teacher_verified",
-            reason="Registered teacher voice verified.",
+            reason=f"Registered teacher voice verified ({active_model}).",
             overlap_suspected=False,
             teacher_speech_ratio=teacher_ratio,
         )
@@ -382,7 +486,7 @@ def verify_teacher_speaker(
             speaker_label="uncertain",
             confidence=conf,
             is_uncertain=True,
-            model_used="harmonic-spectral-v2",
+            model_used=active_model,
             status_code="unregistered_voice_ignored",
             reason=(
                 "Overlapping or mixed speaker audio detected; segment held from automatic transcription."
@@ -397,7 +501,7 @@ def verify_teacher_speaker(
         speaker_label="other",
         confidence=conf,
         is_uncertain=True,
-        model_used="harmonic-spectral-v2",
+        model_used=active_model,
         status_code="unregistered_voice_ignored",
         reason="Unregistered voice detected and excluded from lecture pipeline.",
         overlap_suspected=False,

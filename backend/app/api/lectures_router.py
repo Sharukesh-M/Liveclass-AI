@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -22,12 +23,19 @@ from app.api.schemas import (
 )
 from app.database.models import (
     AudioSegmentMetadata,
+    ConceptNode,
     GeneratedContent,
     LectureReport,
     LectureSession,
     SpeakerProfile,
     Subject,
     TranscriptSegment,
+)
+from app.ptavo.intent import detect_teaching_intent
+from app.ptavo.screen_controller import (
+    execute_voice_screen_command,
+    get_screen_state,
+    update_manual_screen_control,
 )
 from app.database.session import get_db
 from app.lecture.intelligence import (
@@ -295,6 +303,58 @@ def delete_lecture(session_id: str, db: Session = Depends(get_db)):
     return {"deleted": True, "session_id": session_id}
 
 
+async def _maybe_handle_voice_screen_command(
+    db: Session,
+    session: LectureSession,
+    text: str,
+) -> dict[str, Any] | None:
+    intent_res = detect_teaching_intent(text)
+    if not intent_res.is_screen_command or not intent_res.screen_action or intent_res.requires_command_confirmation:
+        return None
+    concepts_list = (
+        [
+            {"id": cn.id, "title": cn.title}
+            for cn in db.query(ConceptNode).filter(ConceptNode.subject_id == session.subject_id).all()
+        ]
+        if session.subject_id
+        else []
+    )
+    board_count = (
+        db.query(GeneratedContent)
+        .filter(GeneratedContent.session_id == session.id, GeneratedContent.is_deleted.is_(False))
+        .count()
+    )
+    new_state = execute_voice_screen_command(
+        session.id,
+        intent_res.screen_action,
+        target=intent_res.command_target,
+        concepts=concepts_list,
+        total_boards=board_count,
+    )
+    if isinstance(new_state.get("active_board_index"), int) and new_state["active_board_index"] != session.active_board_index:
+        session.active_board_index = new_state["active_board_index"]
+        db.commit()
+    await ws_manager.emit(
+        session.id,
+        "voice_screen_command",
+        {
+            "action": intent_res.screen_action,
+            "target": intent_res.command_target,
+            "confidence": intent_res.confidence,
+            "transcript": text,
+            "screen_state": new_state,
+        },
+    )
+    await ws_manager.emit(session.id, "screen_state_updated", {"screen_state": new_state})
+    return {
+        "ok": True,
+        "screen_command_executed": True,
+        "screen_action": intent_res.screen_action,
+        "command_target": intent_res.command_target,
+        "screen_state": new_state,
+    }
+
+
 async def process_lecture_audio_samples(
     db: Session,
     session: LectureSession,
@@ -333,6 +393,16 @@ async def process_lecture_audio_samples(
     filtering_effective = bool(session.teacher_voice_filtering and not getattr(session, "manual_speaker_fallback", False))
 
     if not metrics.has_speech:
+        no_speech_status = (
+            "manual_fallback_active"
+            if getattr(session, "manual_speaker_fallback", False)
+            else "no_teacher_speech"
+        )
+        no_speech_reason = (
+            "No speech detected yet (Manual all-speaker fallback active)."
+            if getattr(session, "manual_speaker_fallback", False)
+            else "No speech activity detected."
+        )
         db.add(
             AudioSegmentMetadata(
                 session_id=session.id,
@@ -350,15 +420,15 @@ async def process_lecture_audio_samples(
         )
         session.actual_duration_sec = max(session.actual_duration_sec, int(round(end_sec)))
         db.commit()
-        await _sync_phone_verification("no_teacher_speech", "No speech activity detected.", metrics.rms_level * 5.0)
+        await _sync_phone_verification(no_speech_status, no_speech_reason, metrics.rms_level * 5.0)
         await ws_manager.emit(
             session.id,
             "speaker_verification_status",
             {
-                "status": "no_teacher_speech",
+                "status": no_speech_status,
                 "speaker_label": "none",
                 "confidence": 0.0,
-                "reason": "No speech activity detected.",
+                "reason": no_speech_reason,
             },
         )
         await ws_manager.emit(
@@ -372,14 +442,14 @@ async def process_lecture_audio_samples(
                 "has_speech": False,
                 "speaker_label": "none",
                 "speaker_confidence": 0.0,
-                "verification_status": "no_teacher_speech",
+                "verification_status": no_speech_status,
             },
         )
         return {
             "processed": True,
             "has_speech": False,
             "ignored": True,
-            "verification_status": "no_teacher_speech",
+            "verification_status": no_speech_status,
             "stt_available": stt_engine.status()["installed"],
         }
 
@@ -389,19 +459,21 @@ async def process_lecture_audio_samples(
         {"status": "verifying_speaker", "start_sec": start_sec, "end_sec": end_sec},
     )
 
-    speaker_res = verify_teacher_speaker(
+    valid_models = ("ecapa-tdnn-192", "harmonic-spectral-v2")
+    speaker_res = await asyncio.to_thread(
+        verify_teacher_speaker,
         cleaned,
-        profile.embedding_vector if (profile and profile.embedding_model == "harmonic-spectral-v2") else None,
+        profile.embedding_vector if (profile and profile.embedding_model in valid_models) else None,
         confidence_threshold=session.voice_confidence_threshold,
         filtering_enabled=filtering_effective,
         sample_rate=16000,
     )
     if getattr(session, "manual_speaker_fallback", False):
         verification_status = "manual_fallback_active"
-    elif session.teacher_voice_filtering and (not profile or profile.embedding_model != "harmonic-spectral-v2"):
+    elif session.teacher_voice_filtering and (not profile or profile.embedding_model not in valid_models):
         verification_status = "verification_unavailable"
-        if profile and profile.embedding_model != "harmonic-spectral-v2":
-            speaker_res.reason = "Legacy voiceprint detected. Please re-enroll your voice profile for v2 verification."
+        if profile and profile.embedding_model not in valid_models:
+            speaker_res.reason = "Legacy voiceprint detected. Please re-enroll your voice profile (4s) for neural ECAPA-TDNN verification."
     elif speaker_res.speaker_label == "teacher":
         verification_status = "registered_teacher_verified"
     else:
@@ -492,7 +564,7 @@ async def process_lecture_audio_samples(
 
     stt_samples = speaker_res.filtered_teacher_samples if speaker_res.filtered_teacher_samples is not None else cleaned
     stt_t0 = time.perf_counter()
-    stt_res = stt_engine.transcribe(stt_samples, 16000, language=session.language)
+    stt_res = await asyncio.to_thread(stt_engine.transcribe, stt_samples, 16000, language=session.language)
     record_latency(db, "stt", (time.perf_counter() - stt_t0) * 1000.0, session.id)
     if not stt_res.available:
         return {
@@ -554,11 +626,15 @@ async def process_lecture_audio_samples(
 
     generated = None
     if speaker_res.speaker_label == "teacher":
-        should_run, window_text = should_trigger_generation(session.id, deduped)
-        if should_run:
-            generated = await process_transcript_window(
-                db, session, window_text, end_sec, transcript_segment_id=seg.id
-            )
+        cmd_res = await _maybe_handle_voice_screen_command(db, session, deduped)
+        if cmd_res is not None:
+            generated = cmd_res
+        else:
+            should_run, window_text = should_trigger_generation(session.id, deduped)
+            if should_run:
+                generated = await process_transcript_window(
+                    db, session, window_text, end_sec, transcript_segment_id=seg.id
+                )
 
     return {
         "processed": True,
@@ -648,11 +724,15 @@ async def ingest_transcript_text(
 
     generated = None
     if req.trigger_ai and not is_uncertain:
-        should_run, window_text = should_trigger_generation(session.id, deduped)
-        if should_run:
-            generated = await process_transcript_window(
-                db, session, window_text, req.end_sec, transcript_segment_id=seg.id
-            )
+        cmd_res = await _maybe_handle_voice_screen_command(db, session, deduped)
+        if cmd_res is not None:
+            generated = cmd_res
+        else:
+            should_run, window_text = should_trigger_generation(session.id, deduped)
+            if should_run:
+                generated = await process_transcript_window(
+                    db, session, window_text, req.end_sec, transcript_segment_id=seg.id
+                )
 
     return {"segment": seg_payload, "generated": generated}
 
@@ -682,8 +762,20 @@ async def trigger_generation_now(session_id: str, db: Session = Depends(get_db))
         )
         window = " ".join((t.corrected_text or t.original_text) for t in reversed(recent)).strip()
 
+    if not window and recent is not None:
+        # Teacher explicitly clicked Synthesize Now: check any recent segments as a last fallback if manual mode enabled
+        if getattr(session, "manual_speaker_fallback", False):
+            any_recent = (
+                db.query(TranscriptSegment)
+                .filter(TranscriptSegment.session_id == session_id)
+                .order_by(TranscriptSegment.chunk_index.desc())
+                .limit(4)
+                .all()
+            )
+            window = " ".join((t.corrected_text or t.original_text) for t in reversed(any_recent)).strip()
+
     if not window:
-        raise HTTPException(status_code=400, detail="No verified teacher transcript available yet.")
+        return {"ok": False, "error": "No verified teacher transcript available yet. Speak or type a statement first."}
 
     return await process_transcript_window(db, session, window, float(session.actual_duration_sec))
 
@@ -824,3 +916,60 @@ def export_mobile_compatible_bundle(session_id: str, db: Session = Depends(get_d
         "format": "liveclass-mobile-notes",
         "lecture": canonical,
     }
+
+
+@router.get("/{session_id}/screen-control")
+def get_lecture_screen_control(session_id: str, db: Session = Depends(get_db)):
+    session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Lecture session not found.")
+    return get_screen_state(session_id)
+
+
+@router.post("/{session_id}/screen-control")
+async def update_lecture_screen_control(
+    session_id: str,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+):
+    session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Lecture session not found.")
+
+    voice_text = str(payload.get("voice_command") or "").strip()
+    if voice_text:
+        intent_res = detect_teaching_intent(voice_text)
+        if intent_res.is_screen_command and intent_res.screen_action:
+            concepts_list = (
+                [
+                    {"id": cn.id, "title": cn.title}
+                    for cn in db.query(ConceptNode).filter(ConceptNode.subject_id == session.subject_id).all()
+                ]
+                if session.subject_id
+                else []
+            )
+            board_count = (
+                db.query(GeneratedContent)
+                .filter(GeneratedContent.session_id == session.id, GeneratedContent.is_deleted.is_(False))
+                .count()
+            )
+            new_state = execute_voice_screen_command(
+                session_id,
+                intent_res.screen_action,
+                target=intent_res.command_target,
+                concepts=concepts_list,
+                total_boards=board_count,
+            )
+        else:
+            new_state = get_screen_state(session_id)
+            new_state["last_action"] = "ignored_non_command"
+            new_state["last_action_reason"] = "Spoken text interpreted as normal teaching explanation, not a screen command."
+    else:
+        new_state = update_manual_screen_control(session_id, payload)
+
+    if isinstance(new_state.get("active_board_index"), int) and new_state["active_board_index"] != session.active_board_index:
+        session.active_board_index = new_state["active_board_index"]
+        db.commit()
+
+    await ws_manager.emit(session_id, "screen_state_updated", {"screen_state": new_state})
+    return new_state

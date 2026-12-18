@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 ContentType = Literal[
@@ -34,9 +34,19 @@ class DefinitionItem(BaseModel):
 
 
 class ExampleItem(BaseModel):
-    problem: str
+    problem: str = ""
     steps: list[str] = Field(default_factory=list)
     final_answer: str = ""
+
+    @field_validator("steps", mode="before")
+    @classmethod
+    def _coerce_steps(cls, v: Any) -> list[str]:
+        return list(v) if isinstance(v, list) else []
+
+    @field_validator("problem", "final_answer", mode="before")
+    @classmethod
+    def _coerce_str(cls, v: Any) -> str:
+        return "" if v is None else str(v)
 
 
 class FormulaVariable(BaseModel):
@@ -92,6 +102,20 @@ class StructuredContentPayload(BaseModel):
     confidence: float = Field(default=0.85, ge=0.0, le=1.0)
     timestamp: float = 0.0
     layout_hint: str = "auto"
+
+    @field_validator("definitions", "bullet_points", "examples", "references", mode="before")
+    @classmethod
+    def _none_to_empty_list(cls, v: Any) -> list[Any]:
+        if v is None:
+            return []
+        if isinstance(v, list):
+            return v
+        return [v]
+
+    @field_validator("subtopic", "explanation", "layout_hint", mode="before")
+    @classmethod
+    def _none_to_empty_str(cls, v: Any) -> str:
+        return "" if v is None else str(v)
 
 
 class SubjectCreate(BaseModel):
@@ -200,6 +224,7 @@ class ContentUpdateRequest(BaseModel):
 class ConceptNodeCreate(BaseModel):
     unit_id: str | None = None
     topic_id: str | None = None
+    parent_concept_id: str | None = None
     title: str = Field(..., min_length=2, max_length=260)
     subtopic: str = ""
     description: str = ""
@@ -207,16 +232,24 @@ class ConceptNodeCreate(BaseModel):
     textbook_source: str = ""
     textbook_page: int | None = None
     coverage_state: Literal["pending", "partial", "covered"] = "pending"
+    teaching_state: Literal[
+        "PENDING", "INTRODUCED", "IN_PROGRESS", "PARTIALLY_COVERED", "COMPLETED", "NEEDS_REVIEW"
+    ] | None = None
 
 
 class ConceptNodeUpdate(BaseModel):
     title: str | None = None
     subtopic: str | None = None
     description: str | None = None
+    parent_concept_id: str | None = None
+    teacher_explanation: str | None = None
     keywords: list[str] | None = None
     textbook_source: str | None = None
     textbook_page: int | None = None
     coverage_state: Literal["pending", "partial", "covered"] | None = None
+    teaching_state: Literal[
+        "PENDING", "INTRODUCED", "IN_PROGRESS", "PARTIALLY_COVERED", "COMPLETED", "NEEDS_REVIEW"
+    ] | None = None
     is_teacher_confirmed: bool | None = None
 
 

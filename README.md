@@ -1,8 +1,8 @@
 # LIVECLASS AI
 
-**LIVECLASS AI: A Teacher-Controlled, Syllabus-Aware System for Real-Time Lecture Documentation and Adaptive Concept-Map Visualization Using Textbook-Grounded RAG**
+**LIVECLASS AI: A Teaching-Progress-Aware Visual Orchestration Framework for Voice-Driven Adaptive Classroom Environments (PTAVO)**
 
-LIVECLASS AI captures authorized classroom lecture audio, prioritizes the teacher's voice, transcribes speech, aligns explanations against a **Syllabus-Anchored Progressive Concept Graph (SA-PCG)**, retrieves verified textbook passages and previous-year examination questions via Hybrid RAG, composes adaptive classroom visuals via **IDLE** with visual-budget control, and exports teacher-approved Academic PDFs and Institutional Reports.
+LIVECLASS AI captures authorized classroom lecture audio, prioritizes the registered teacher's voice, transcribes speech, classifies teaching intent across rolling lecture context, aligns explanations incrementally against a **Syllabus-Anchored Progressive Concept Graph (SA-PCG & PTAVO)** without generating upcoming syllabus topics prematurely, retrieves verified textbook passages, tables, figures, and previous-year examination questions via Multimodal Hybrid RAG, adapts classroom displays automatically or via teacher voice commands, and exports teacher-approved Academic PDFs and Institutional Reports.
 
 ---
 

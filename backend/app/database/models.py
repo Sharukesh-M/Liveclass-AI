@@ -456,6 +456,11 @@ class ConceptNode(Base):
     textbook_source: Mapped[str] = mapped_column(String(260), default="")
     textbook_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     coverage_state: Mapped[str] = mapped_column(String(24), default="pending", index=True)  # pending|partial|covered
+    teaching_state: Mapped[str] = mapped_column(String(32), default="PENDING", index=True)  # PENDING|INTRODUCED|IN_PROGRESS|PARTIALLY_COVERED|COMPLETED|NEEDS_REVIEW
+    parent_concept_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    teacher_explanation: Mapped[str] = mapped_column(Text, default="")
+    attached_figure_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    associated_viz_type: Mapped[str] = mapped_column(String(40), default="")
     confidence_score: Mapped[float] = mapped_column(Float, default=0.0)
     is_teacher_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     evidence_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -577,4 +582,23 @@ class LatencyMetric(Base):
     session_id: Mapped[str | None] = mapped_column(ForeignKey("lecture_sessions.id", ondelete="CASCADE"), nullable=True, index=True)
     stage: Mapped[str] = mapped_column(String(40), nullable=False, index=True)  # stt|concept_alignment|rag_retrieval|visualization|end_to_end
     duration_ms: Mapped[float] = mapped_column(Float, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class TextbookFigure(Base):
+    __tablename__ = "textbook_figures"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("uploaded_documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    unit_id: Mapped[str | None] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), nullable=True, index=True)
+    page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    figure_label: Mapped[str] = mapped_column(String(120), default="")
+    caption: Mapped[str] = mapped_column(Text, default="")
+    kind: Mapped[str] = mapped_column(String(32), default="figure")  # figure|table|equation|scanned_page
+    image_path: Mapped[str] = mapped_column(String(500), default="")
+    related_text: Mapped[str] = mapped_column(Text, default="")
+    keywords: Mapped[list[str]] = mapped_column(JSON, default=list)
+    width: Mapped[int] = mapped_column(Integer, default=0)
+    height: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

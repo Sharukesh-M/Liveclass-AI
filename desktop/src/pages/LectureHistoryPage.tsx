@@ -153,7 +153,7 @@ export const LectureHistoryPage: React.FC<LectureHistoryPageProps> = ({
                 className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose px-2 py-1 text-[11px] font-medium text-brand-roseGold hover:bg-brand-blush"
               >
                 <Download className="h-3 w-3" />
-                Review
+                Notes PDF
               </button>
               <button
                 type="button"
@@ -173,22 +173,38 @@ export const LectureHistoryPage: React.FC<LectureHistoryPageProps> = ({
                     notify('error', 'Failed to load visualizations', err instanceof Error ? err.message : '');
                   }
                 }}
-                title="Download Visualizations (PNG / Landscape PDF)"
+                title="Download Visualizations & Concept Graph PDF / PNG"
                 className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose px-2 py-1 text-[11px] font-medium text-ink-primary hover:bg-brand-blush"
               >
                 <ImageIcon className="h-3 w-3 text-brand-roseGold" />
-                Visuals
+                Visuals PDF
               </button>
               <button
                 type="button"
                 onClick={async () => {
                   await api.generateReport(lec.id);
-                  notify('success', 'Report Updated', 'View it in the Reports tab.');
+                  notify('success', 'Syllabus Coverage Report Ready', 'View it in Coverage Reports.');
                 }}
-                title="Generate Institutional Report"
-                className="rounded-lg border border-brand-teaRose p-1.5 text-ink-secondary hover:bg-brand-blush"
+                title="Generate Syllabus Coverage Report"
+                className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose px-2 py-1 text-[11px] font-medium text-ink-secondary hover:bg-brand-blush"
               >
-                <FileText className="h-3.5 w-3.5" />
+                <FileText className="h-3 w-3" />
+                Coverage
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const detail = await api.getLectureDetail(lec.id);
+                  const pngs = await collectDiagramPngsForDocument(detail.canonical_document);
+                  const pdf = await api.exportCompletePdf(lec.id, pngs);
+                  notify('success', 'Complete Lecture Documentation Ready', `${pdf.page_count} pages`);
+                  window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+                }}
+                title="Download Complete Lecture Documentation PDF"
+                className="inline-flex items-center gap-1 rounded-lg border border-brand-roseGold/60 bg-brand-blush/40 px-2 py-1 text-[11px] font-semibold text-brand-roseGold hover:bg-brand-blush"
+              >
+                <Download className="h-3 w-3" />
+                Complete
               </button>
               <button
                 type="button"

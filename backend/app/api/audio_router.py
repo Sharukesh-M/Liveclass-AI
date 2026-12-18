@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,11 @@ from app.audio.pipeline import (
 from app.config import get_settings
 from app.database.models import SpeakerProfile
 from app.database.session import get_db
-from app.speaker.verifier import extract_voice_embedding, validate_enrollment_audio, verify_teacher_speaker
+from app.speaker.verifier import (
+    extract_voice_embedding_with_model,
+    validate_enrollment_audio,
+    verify_teacher_speaker,
+)
 from app.stt.whisper_engine import stt_engine
 from app.utils.logger import get_logger
 
@@ -102,13 +107,13 @@ async def enroll_teacher_voice(
     if not quality["valid"]:
         raise HTTPException(status_code=400, detail=str(quality["reason"]))
 
-    embedding = extract_voice_embedding(cleaned, 16000)
+    emb_model, embedding = await asyncio.to_thread(extract_voice_embedding_with_model, cleaned, 16000)
 
     profile = SpeakerProfile(
         teacher_name=teacher_name.strip(),
         consent_given=True,
         consent_timestamp=datetime.now(timezone.utc),
-        embedding_model="harmonic-spectral-v2",
+        embedding_model=emb_model,
         embedding_vector=embedding,
         sample_duration_sec=float(quality["duration_sec"]),
         enrollment_snr_db=float(quality["snr_db"]),
@@ -158,12 +163,12 @@ async def reenroll_teacher_voice(
     if not quality["valid"]:
         raise HTTPException(status_code=400, detail=str(quality["reason"]))
 
-    embedding = extract_voice_embedding(cleaned, 16000)
+    emb_model, embedding = await asyncio.to_thread(extract_voice_embedding_with_model, cleaned, 16000)
     if teacher_name and teacher_name.strip():
         profile.teacher_name = teacher_name.strip()
     profile.consent_given = True
     profile.consent_timestamp = datetime.now(timezone.utc)
-    profile.embedding_model = "harmonic-spectral-v2"
+    profile.embedding_model = emb_model
     profile.embedding_vector = embedding
     profile.sample_duration_sec = float(quality["duration_sec"])
     profile.enrollment_snr_db = float(quality["snr_db"])
@@ -211,16 +216,56 @@ async def verify_voice_sample(
     if not profile:
         raise HTTPException(status_code=404, detail="Voice profile not found.")
     raw = await file.read()
-    samples, sr = decode_wav_bytes(raw)
-    samples_16k = resample_audio(samples, sr, 16000)
-    cleaned = suppress_noise(samples_16k, 16000, enabled=True)
-    res = verify_teacher_speaker(cleaned, profile.embedding_vector, threshold, True, 16000)
+    try:
+        samples, sr = decode_wav_bytes(raw)
+        samples_16k = resample_audio(samples, sr, 16000)
+        cleaned = suppress_noise(samples_16k, 16000, enabled=True)
+    except Exception as exc:
+        return {
+            "speaker_label": "uncertain",
+            "confidence": 0.0,
+            "is_uncertain": True,
+            "model_used": "audio_decode_error",
+            "status_code": "audio_processing_error",
+            "ptavo_status": "Audio processing error",
+            "teacher_detected": False,
+            "has_speech": False,
+            "snr_db": 0.0,
+            "speech_probability": 0.0,
+            "recommended_threshold": threshold,
+            "reason": f"Could not decode audio test sample: {exc}",
+            "overlap_suspected": False,
+        }
+
+    vad = await asyncio.to_thread(detect_voice_activity, cleaned, 16000)
+    res = await asyncio.to_thread(verify_teacher_speaker, cleaned, profile.embedding_vector, threshold, True, 16000)
+
+    if not vad.has_speech:
+        ptavo_status = "Teacher not detected"
+    elif res.speaker_label == "teacher" and not res.is_uncertain:
+        ptavo_status = "Teacher detected"
+    elif res.speaker_label == "uncertain" or res.overlap_suspected:
+        ptavo_status = "Uncertain speaker"
+    else:
+        ptavo_status = "Teacher not detected"
+
+    recommended_threshold = threshold
+    if res.speaker_label == "uncertain" and res.confidence >= 0.48 and not res.overlap_suspected:
+        recommended_threshold = round(max(0.50, res.confidence - 0.04), 2)
+
     return {
         "speaker_label": res.speaker_label,
         "confidence": res.confidence,
         "is_uncertain": res.is_uncertain,
         "model_used": res.model_used,
         "status_code": res.status_code,
+        "ptavo_status": ptavo_status,
+        "teacher_detected": bool(res.speaker_label == "teacher" and not res.is_uncertain),
+        "has_speech": vad.has_speech,
+        "snr_db": vad.snr_db,
+        "speech_probability": vad.speech_probability,
+        "vad_backend": vad.vad_backend,
+        "recommended_threshold": recommended_threshold,
         "reason": res.reason,
         "overlap_suspected": res.overlap_suspected,
     }

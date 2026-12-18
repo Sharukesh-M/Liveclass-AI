@@ -17,6 +17,7 @@ from app.database.models import (
     LectureReport,
     LectureSession,
     PDFDocument,
+    TextbookFigure,
 )
 from app.database.session import get_db
 from app.lecture.intelligence import rebuild_canonical_document
@@ -386,3 +387,52 @@ async def submit_report_to_erp(report_id: str, db: Session = Depends(get_db)):
         "status_code": status_code,
         "response_summary": summary,
     }
+
+
+@router.get("/subjects/{subject_id}/figures")
+def list_subject_figures(subject_id: str, db: Session = Depends(get_db)):
+    figs = (
+        db.query(TextbookFigure)
+        .filter(TextbookFigure.subject_id == subject_id)
+        .order_by(TextbookFigure.page_number.asc())
+        .all()
+    )
+    return [
+        {
+            "id": f.id,
+            "document_id": f.document_id,
+            "subject_id": f.subject_id,
+            "unit_id": f.unit_id,
+            "page_number": f.page_number,
+            "figure_label": f.figure_label,
+            "caption": f.caption,
+            "kind": f.kind,
+            "image_url": f"/api/documents/figures/{f.id}/image",
+            "width": f.width,
+            "height": f.height,
+        }
+        for f in figs
+    ]
+
+
+@router.get("/figures/{figure_id}/image")
+def get_textbook_figure_image(figure_id: str, db: Session = Depends(get_db)):
+    fig = db.query(TextbookFigure).filter(TextbookFigure.id == figure_id).first()
+    if not fig or not fig.image_path:
+        raise HTTPException(status_code=404, detail="Textbook figure not found.")
+    path = Path(fig.image_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Extracted figure image missing from storage.")
+    suffix = path.suffix.lower().lstrip(".")
+    media_type = "image/jpeg" if suffix in ("jpg", "jpeg") else "image/png"
+    return FileResponse(path, media_type=media_type, filename=path.name)
+
+
+@router.post("/lectures/{session_id}/export-complete-pdf")
+async def export_complete_lecture_documentation(
+    session_id: str,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+):
+    """Exports Complete Lecture Documentation combining structured notes, diagrams, concept graph coverage, and references."""
+    return await generate_lecture_pdf(session_id, payload=payload, db=db)

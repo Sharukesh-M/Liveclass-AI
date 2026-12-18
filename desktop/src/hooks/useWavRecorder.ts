@@ -36,11 +36,18 @@ function encodeWavPcm16(samples: Float32Array, sampleRate: number): Blob {
 function downsampleTo16k(input: Float32Array, inputSampleRate: number): Float32Array {
   if (inputSampleRate === 16000) return input;
   const ratio = inputSampleRate / 16000;
-  const newLength = Math.max(1, Math.round(input.length / ratio));
+  const newLength = Math.max(1, Math.floor(input.length / ratio));
   const result = new Float32Array(newLength);
   for (let i = 0; i < newLength; i++) {
-    const idx = Math.min(input.length - 1, Math.floor(i * ratio));
-    result[i] = input[idx];
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += input[j];
+      count++;
+    }
+    result[i] = count > 0 ? sum / count : input[Math.min(input.length - 1, start)];
   }
   return result;
 }

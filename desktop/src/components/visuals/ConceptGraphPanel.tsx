@@ -11,15 +11,22 @@ import {
   X,
 } from 'lucide-react';
 import type { ConceptNodeItem, SubjectConceptGraph } from '@/types/liveclass';
+import { getApiBaseUrl } from '@/services/api';
+import { DynamicConceptGraph, TEACHING_STATE_STYLE, type PtavoTeachingState } from './DynamicConceptGraph';
 
 interface ConceptGraphPanelProps {
   graph: SubjectConceptGraph | null | undefined;
   activeConceptId?: string | null;
   projectorMode?: boolean;
   maxVisibleNodes?: number;
+  graphZoom?: number;
   onSelectConcept?: (node: ConceptNodeItem) => void;
   onReviewRelationship?: (relId: string, status: 'approved' | 'rejected') => void;
-  onChangeConceptState?: (conceptId: string, state: 'pending' | 'partial' | 'covered') => void;
+  onChangeConceptState?: (
+    conceptId: string,
+    state: 'pending' | 'partial' | 'covered',
+    teachingState?: PtavoTeachingState,
+  ) => void;
 }
 
 const STATE_BADGE: Record<ConceptNodeItem['coverage_state'], { label: string; cls: string; dot: string }> = {
@@ -45,12 +52,14 @@ export const ConceptGraphPanel: React.FC<ConceptGraphPanelProps> = ({
   activeConceptId,
   projectorMode = false,
   maxVisibleNodes = 6,
+  graphZoom,
   onSelectConcept,
   onReviewRelationship,
   onChangeConceptState,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'graph' | 'cards'>('graph');
 
   const visibleNodes = useMemo(() => {
     const nodes = graph?.nodes || [];
@@ -138,11 +147,41 @@ export const ConceptGraphPanel: React.FC<ConceptGraphPanelProps> = ({
               )}
             </button>
           )}
+          <div className="inline-flex rounded-lg border border-brand-teaRose/70 bg-brand-blush/30 p-0.5 text-[10px]">
+            <button
+              type="button"
+              onClick={() => setViewMode('graph')}
+              className={`rounded-md px-2 py-0.5 font-semibold ${viewMode === 'graph' ? 'bg-white text-brand-roseGold shadow-sm' : 'text-ink-muted'}`}
+            >
+              Graph
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`rounded-md px-2 py-0.5 font-semibold ${viewMode === 'cards' ? 'bg-white text-brand-roseGold shadow-sm' : 'text-ink-muted'}`}
+            >
+              Cards
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Progressive Concept Nodes Grid */}
-      <div className={`grid gap-2.5 ${projectorMode ? 'grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'}`}>
+      {/* Interactive NetworkX Progressive Concept Graph Canvas or Cards */}
+      {viewMode === 'graph' ? (
+        <DynamicConceptGraph
+          graph={graph}
+          activeConceptId={activeConceptId}
+          selectedConceptId={selectedId}
+          externalZoom={graphZoom}
+          collapsePending={!expanded}
+          projectorMode={projectorMode}
+          onSelectConcept={(node) => {
+            setSelectedId(node.id);
+            onSelectConcept?.(node);
+          }}
+        />
+      ) : (
+        <div className={`grid gap-2.5 ${projectorMode ? 'grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'}`}>
         {visibleNodes.map((node) => {
           const isCurrent = node.id === activeConceptId;
           const badge = STATE_BADGE[node.coverage_state] || STATE_BADGE.pending;
@@ -197,7 +236,8 @@ export const ConceptGraphPanel: React.FC<ConceptGraphPanelProps> = ({
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
 
       {/* Relationships: Textbook vs Lecture-Established */}
       {(textbookEdges.length > 0 || lectureEdges.length > 0) && (
@@ -284,20 +324,33 @@ export const ConceptGraphPanel: React.FC<ConceptGraphPanelProps> = ({
             <div className="font-display font-bold text-ink-primary">{selectedNode.title}</div>
             {onChangeConceptState && (
               <div className="flex items-center gap-1.5">
-                <span className="text-[11px] text-ink-muted">State:</span>
+                <span className="text-[11px] text-ink-muted">Teaching State:</span>
                 <select
-                  value={selectedNode.coverage_state}
-                  onChange={(e) =>
-                    onChangeConceptState(
-                      selectedNode.id,
-                      e.target.value as 'pending' | 'partial' | 'covered',
-                    )
+                  value={
+                    selectedNode.teaching_state ||
+                    (selectedNode.coverage_state === 'covered'
+                      ? 'COMPLETED'
+                      : selectedNode.coverage_state === 'partial'
+                        ? 'PARTIALLY_COVERED'
+                        : 'PENDING')
                   }
+                  onChange={(e) => {
+                    const tState = e.target.value as PtavoTeachingState;
+                    const cState: 'pending' | 'partial' | 'covered' =
+                      tState === 'COMPLETED'
+                        ? 'covered'
+                        : tState === 'PENDING' || tState === 'NEEDS_REVIEW'
+                          ? 'pending'
+                          : 'partial';
+                    onChangeConceptState(selectedNode.id, cState, tState);
+                  }}
                   className="rounded-lg border border-brand-teaRose bg-white px-2 py-1 text-[11px]"
                 >
-                  <option value="pending">Pending</option>
-                  <option value="partial">Partial</option>
-                  <option value="covered">Covered</option>
+                  {(Object.keys(TEACHING_STATE_STYLE) as PtavoTeachingState[]).map((st) => (
+                    <option key={st} value={st}>
+                      {TEACHING_STATE_STYLE[st].label}
+                    </option>
+                  ))}
                 </select>
               </div>
             )}
@@ -305,11 +358,34 @@ export const ConceptGraphPanel: React.FC<ConceptGraphPanelProps> = ({
           {selectedNode.description && (
             <p className="text-ink-secondary leading-relaxed">{selectedNode.description}</p>
           )}
+          {selectedNode.teacher_explanation && (
+            <div className="rounded-lg border border-brand-teaRose/50 bg-white px-2.5 py-2 text-[11px]">
+              <div className="font-semibold text-brand-roseGold mb-0.5">Teacher Explanation Captured</div>
+              <p className="text-ink-primary whitespace-pre-line">{selectedNode.teacher_explanation}</p>
+            </div>
+          )}
           {selectedNode.textbook_source && (
             <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-brand-roseGold">
               <BookOpen className="h-3.5 w-3.5" />
               {selectedNode.textbook_source}
               {selectedNode.textbook_page ? ` · Page ${selectedNode.textbook_page}` : ''}
+            </div>
+          )}
+          {(selectedNode.textbook_figures?.length || 0) > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+              {selectedNode.textbook_figures!.slice(0, 2).map((fig) => (
+                <div key={fig.id} className="rounded-lg border border-brand-teaRose/60 bg-white p-2 space-y-1">
+                  <div className="text-[10px] font-semibold text-brand-roseGold">
+                    Original Textbook Figure · p.{fig.page_number}
+                  </div>
+                  <img
+                    src={`${getApiBaseUrl()}${fig.image_url}`}
+                    alt={fig.caption || fig.figure_label || 'Textbook diagram'}
+                    className="max-h-36 w-full object-contain rounded border border-brand-teaRose/30 bg-white"
+                  />
+                  {fig.caption && <div className="text-[10px] text-ink-muted line-clamp-2">{fig.caption}</div>}
+                </div>
+              ))}
             </div>
           )}
           {selectedNode.previous_year_questions.length > 0 && (

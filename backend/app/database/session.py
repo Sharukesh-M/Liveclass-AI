@@ -17,7 +17,7 @@ class Base(DeclarativeBase):
 def _build_engine(url: str):
     connect_args = {}
     if url.startswith("sqlite"):
-        connect_args = {"check_same_thread": False}
+        connect_args = {"check_same_thread": False, "timeout": 20}
     engine = create_engine(url, connect_args=connect_args, future=True, pool_pre_ping=True)
 
     if url.startswith("sqlite"):
@@ -26,6 +26,7 @@ def _build_engine(url: str):
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON;")
             cursor.execute("PRAGMA journal_mode=WAL;")
+            cursor.execute("PRAGMA busy_timeout=20000;")
             cursor.close()
 
     return engine
@@ -90,6 +91,13 @@ def ensure_schema_columns(engine) -> None:
         "generated_contents": [
             ("concept_id", "VARCHAR(36)"),
             ("approval_status", "VARCHAR(32) DEFAULT 'approved'"),
+        ],
+        "concept_nodes": [
+            ("teaching_state", "VARCHAR(32) DEFAULT 'PENDING'"),
+            ("parent_concept_id", "VARCHAR(36)"),
+            ("teacher_explanation", "TEXT DEFAULT ''"),
+            ("attached_figure_ids", "JSON DEFAULT '[]'" if not is_pg else "JSONB DEFAULT '[]'::jsonb"),
+            ("associated_viz_type", "VARCHAR(40) DEFAULT ''"),
         ],
     }
 

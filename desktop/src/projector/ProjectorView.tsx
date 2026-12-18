@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useLectureSocket } from '@/hooks/useLectureSocket';
 import type { LayoutTemplateKind } from '@/layouts/idle/engine';
 import { IDLEBoardComposer } from '@/layouts/idle/IDLEBoardComposer';
-import { api } from '@/services/api';
-import type { CanonicalLectureDocument } from '@/types/liveclass';
+import { api, getApiBaseUrl } from '@/services/api';
+import type { CanonicalLectureDocument, ScreenOrchestrationState } from '@/types/liveclass';
 
 interface ProjectorViewProps {
   initialSessionId?: string | null;
@@ -109,10 +109,21 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
           typeof evt.payload?.active_board_index === 'number' ? evt.payload.active_board_index : undefined,
         manual_overrides: evt.payload?.manual_layout_overrides as Record<string, LayoutTemplateKind> | undefined,
       });
+    } else if (evt.event_type === 'screen_state_updated') {
+      const nextScreen = evt.payload?.screen_state as ScreenOrchestrationState | undefined;
+      if (nextScreen) {
+        setDocument((prev) => (prev ? { ...prev, screen_state: nextScreen } : prev));
+        if (typeof nextScreen.active_board_index === 'number') {
+          setActiveBoardIndex(nextScreen.active_board_index);
+        }
+      }
     } else if (evt.event_type === 'content_generated' && sessionId) {
       fetchLatest(sessionId);
     }
   });
+
+  const screenState = document?.screen_state;
+  const projectorZoom = Math.max(0.85, Math.min(1.25, Number(screenState?.zoom_level || 1.0)));
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-white via-white to-brand-blush/40 px-8 py-7 text-ink-primary">
@@ -124,6 +135,11 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
             <span className="font-display font-bold tracking-wide text-ink-primary">
               LIVECLASS AI · Smart Digital Board
             </span>
+            {screenState?.focused_concept_title && (
+              <span className="rounded-full bg-brand-blush px-2.5 py-0.5 text-[11px] font-semibold text-brand-roseGold border border-brand-teaRose/50">
+                Focus: {screenState.focused_concept_title}
+              </span>
+            )}
           </div>
           <div>
             {document?.metadata?.institution_name && (
@@ -134,14 +150,42 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
           </div>
         </div>
 
-        <IDLEBoardComposer
-          document={document}
-          projectorMode
-          layoutFrozen={layoutFrozen}
-          activeBoardIndex={activeBoardIndex}
-          manualOverrides={manualOverrides}
-          onActiveBoardChange={(idx) => setActiveBoardIndex(idx)}
-        />
+        <div
+          className="transition-transform duration-300 origin-top"
+          style={{ transform: `scale(${projectorZoom})` }}
+        >
+          <IDLEBoardComposer
+            document={document}
+            projectorMode
+            layoutFrozen={layoutFrozen}
+            activeBoardIndex={activeBoardIndex}
+            manualOverrides={manualOverrides}
+            onActiveBoardChange={(idx) => setActiveBoardIndex(idx)}
+          />
+
+          {screenState?.show_textbook_figure && (document?.textbook_figures?.length || 0) > 0 && (
+            <div className="mt-5 rounded-2xl border border-brand-teaRose bg-white p-4 shadow-card">
+              <div className="mb-2 text-xs font-bold uppercase tracking-wider text-brand-roseGold">
+                Original Textbook Reference Figures (Verified Source)
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {document!.textbook_figures!.slice(0, 2).map((fig) => (
+                  <div key={fig.id} className="rounded-xl border border-brand-teaRose/50 bg-brand-blush/20 p-3">
+                    <div className="text-[11px] font-semibold text-ink-primary mb-1.5">
+                      {fig.figure_label} · Page {fig.page_number}
+                    </div>
+                    <img
+                      src={`${getApiBaseUrl()}${fig.image_url}`}
+                      alt={fig.caption || fig.figure_label}
+                      className="max-h-56 w-full object-contain rounded-lg bg-white p-1"
+                    />
+                    {fig.caption && <p className="mt-1.5 text-[11px] text-ink-secondary">{fig.caption}</p>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

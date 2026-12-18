@@ -29,7 +29,18 @@ from app.diagrams.validator import validate_and_repair_mermaid, validate_graphvi
 from app.llm.provider_manager import llm_manager
 from app.memory.session_cache import session_cache
 from app.prompts.manager import build_lecture_generation_prompt
+from app.ptavo.intent import (
+    compute_scope_guardrail,
+    detect_teaching_intent,
+    sanitize_premature_content,
+)
+from app.ptavo.screen_controller import (
+    apply_automatic_adaptation,
+    execute_voice_screen_command,
+    get_screen_state,
+)
 from app.rag.hybrid_rag import hybrid_rag
+from app.rag.multimodal_ingest import retrieve_relevant_figures
 from app.sapcg.alignment import align_transcript_to_concept_graph
 from app.sapcg.graph_builder import serialize_subject_concept_graph
 from app.utils.logger import get_logger
@@ -55,27 +66,8 @@ def extract_keywords(text: str, top_n: int = 8) -> list[str]:
     return [word for word, _ in counts.most_common(top_n)]
 
 
-def detect_pedagogical_intent(text: str) -> str:
-    lower = (text or "").lower()
-    if any(k in lower for k in ("versus", " vs ", "difference between", "compare", "comparison", "whereas")):
-        return "comparison"
-    if any(k in lower for k in ("formula", "equation", "equals", "derivative", "integral", "theorem", "calculate")):
-        return "formula"
-    if any(k in lower for k in ("architecture", "layer", "component", "client", "server", "pipeline", "module")):
-        return "architecture"
-    if any(k in lower for k in ("step 1", "first", "then", "next", "finally", "process", "workflow", "algorithm", "stages")):
-        return "process"
-    if any(k in lower for k in ("for example", "suppose", "consider", "let us solve", "problem", "example")):
-        return "example"
-    if any(k in lower for k in ("classified into", "types of", "categories", "hierarchy", "taxonomy")):
-        return "classification"
-    if any(k in lower for k in ("is defined as", "refers to", "means", "definition of", "what is")):
-        return "definition"
-    if any(k in lower for k in ("to summarize", "in summary", "recap", "key takeaways", "conclude")):
-        return "summary"
-    if "?" in text or any(k in lower for k in ("question", "answer")):
-        return "question_answer"
-    return "explanation"
+def detect_pedagogical_intent(text: str, rolling_history: list[str] | None = None) -> str:
+    return detect_teaching_intent(text, rolling_history=rolling_history).mapped_content_type
 
 
 def should_trigger_generation(session_id: str, new_text: str) -> tuple[bool, str]:
@@ -95,7 +87,7 @@ def should_trigger_generation(session_id: str, new_text: str) -> tuple[bool, str
     intent = detect_pedagogical_intent(joined)
     has_strong_cue = intent in ("definition", "formula", "comparison", "process", "architecture", "summary")
 
-    if word_count >= 28 or (word_count >= 14 and has_strong_cue):
+    if word_count >= 22 or (word_count >= 12 and has_strong_cue):
         session_cache.set_json(buf_key, [], ttl_sec=7200)
         return True, joined
     return False, joined
@@ -164,6 +156,19 @@ def rebuild_canonical_document(db: Session, session: LectureSession) -> dict[str
         .count()
     )
 
+    topics_list = list(dict.fromkeys([s["topic"] for s in sections if s.get("topic")]))
+    session_figs = (
+        retrieve_relevant_figures(
+            db=db,
+            subject_id=session.subject_id,
+            query=f"{session.title} {' '.join(topics_list)} {session.chapter}",
+            selected_textbook_id=session.selected_textbook_id,
+            top_k=3,
+        )
+        if session.subject_id
+        else []
+    )
+
     canonical = {
         "session_id": session.id,
         "metadata": {
@@ -187,11 +192,13 @@ def rebuild_canonical_document(db: Session, session: LectureSession) -> dict[str
             "active_board_index": int(getattr(session, "active_board_index", 0) or 0),
             "manual_layout_overrides": getattr(session, "manual_layout_overrides", {}) or {},
         },
-        "topics_covered": list(dict.fromkeys([s["topic"] for s in sections if s.get("topic")])),
+        "topics_covered": topics_list,
         "sections": sections,
         "references": all_references,
         "concept_graph": concept_graph,
+        "textbook_figures": session_figs,
         "pending_approvals_count": pending_alignments,
+        "screen_state": get_screen_state(session.id),
     }
 
     doc_row = db.query(LectureDocument).filter(LectureDocument.session_id == session.id).first()
@@ -243,7 +250,62 @@ async def process_transcript_window(
     """
     e2e_start = time.perf_counter()
     keywords = extract_keywords(transcript_window)
-    intent = detect_pedagogical_intent(transcript_window)
+    recent_segments = (
+        db.query(TranscriptSegment)
+        .filter(
+            TranscriptSegment.session_id == session.id,
+            TranscriptSegment.speaker_label == "teacher",
+        )
+        .order_by(TranscriptSegment.chunk_index.desc())
+        .limit(5)
+        .all()
+    )
+    rolling_history = [
+        (seg.corrected_text or seg.original_text)
+        for seg in reversed(recent_segments)
+        if (seg.corrected_text or seg.original_text)
+    ]
+    intent_res = detect_teaching_intent(transcript_window, rolling_history=rolling_history)
+    intent = intent_res.mapped_content_type
+
+    if intent_res.is_screen_command and intent_res.screen_action and not intent_res.requires_command_confirmation:
+        concepts_list = []
+        if session.subject_id:
+            concepts_list = [
+                {"id": cn.id, "title": cn.title}
+                for cn in db.query(ConceptNode).filter(ConceptNode.subject_id == session.subject_id).all()
+            ]
+        board_count = (
+            db.query(GeneratedContent)
+            .filter(GeneratedContent.session_id == session.id, GeneratedContent.is_deleted.is_(False))
+            .count()
+        )
+        new_screen_state = execute_voice_screen_command(
+            session.id,
+            intent_res.screen_action,
+            target=intent_res.command_target,
+            concepts=concepts_list,
+            total_boards=board_count,
+        )
+        await ws_manager.emit(
+            session.id,
+            "voice_screen_command",
+            {
+                "action": intent_res.screen_action,
+                "target": intent_res.command_target,
+                "confidence": intent_res.confidence,
+                "transcript": transcript_window,
+                "screen_state": new_screen_state,
+            },
+        )
+        await ws_manager.emit(session.id, "screen_state_updated", {"screen_state": new_screen_state})
+        return {
+            "ok": True,
+            "screen_command_executed": True,
+            "screen_action": intent_res.screen_action,
+            "command_target": intent_res.command_target,
+            "screen_state": new_screen_state,
+        }
 
     # Check session memory for active topic continuity
     existing_topics = (
@@ -257,7 +319,14 @@ async def process_transcript_window(
     await ws_manager.emit(
         session.id,
         "topic_detected",
-        {"topic": current_topic, "intent": intent, "keywords": keywords},
+        {
+            "topic": current_topic,
+            "intent": intent,
+            "ptavo_intent": intent_res.intent,
+            "intent_confidence": intent_res.confidence,
+            "rolling_context_used": intent_res.rolling_context_used,
+            "keywords": keywords,
+        },
     )
 
     # Hybrid RAG retrieval with latency measurement
@@ -274,6 +343,13 @@ async def process_transcript_window(
     )
     record_latency(db, "rag_retrieval", (time.perf_counter() - rag_t0) * 1000.0, session.id)
     rag_hits = rag_res.get("hits", [])
+    textbook_figures = retrieve_relevant_figures(
+        db=db,
+        subject_id=session.subject_id,
+        query=rag_query,
+        selected_textbook_id=session.selected_textbook_id,
+        top_k=2,
+    )
 
     # SA-PCG Confidence-Based Concept Alignment & Evidence Progression
     alignment_res = align_transcript_to_concept_graph(
@@ -283,6 +359,7 @@ async def process_transcript_window(
         timestamp_sec=timestamp_sec,
         rag_hits=rag_hits,
         transcript_segment_id=transcript_segment_id,
+        intent=intent_res.intent,
     )
     if alignment_res.get("matched"):
         await ws_manager.emit(session.id, "concept_aligned", alignment_res)
@@ -304,6 +381,7 @@ async def process_transcript_window(
             "verified_found": rag_res.get("verified_found", False),
             "hit_count": len(rag_hits),
             "cached": rag_res.get("cached", False),
+            "textbook_figures": textbook_figures,
             "references": [
                 {
                     "document_title": h.get("document_title"),
@@ -325,6 +403,21 @@ async def process_transcript_window(
     )
     previous_titles = [c.title for c in previous_contents]
 
+    concept_nodes_dicts = []
+    if session.subject_id:
+        c_rows = db.query(ConceptNode).filter(ConceptNode.subject_id == session.subject_id).all()
+        concept_nodes_dicts = [
+            {
+                "id": cn.id,
+                "title": cn.title,
+                "coverage_state": cn.coverage_state,
+                "teaching_state": getattr(cn, "teaching_state", cn.coverage_state),
+            }
+            for cn in c_rows
+        ]
+
+    guardrail = compute_scope_guardrail(transcript_window, rolling_history, concept_nodes_dicts)
+
     sys_prompt, user_prompt = build_lecture_generation_prompt(
         subject_name=subject.name if subject else "",
         unit_title=unit.title if unit else "",
@@ -335,6 +428,9 @@ async def process_transcript_window(
         rag_hits=rag_hits,
         detected_intent=intent,
         allow_general_llm_fallback=session.allow_general_llm_fallback,
+        rolling_context=" | ".join(rolling_history[-3:]),
+        allowed_concepts=guardrail["allowed_concepts"],
+        forbidden_upcoming_concepts=guardrail["forbidden_upcoming_concepts"],
     )
 
     llm_res = await llm_manager.generate_raw(
@@ -408,6 +504,14 @@ async def process_transcript_window(
         )
         return {"ok": False, "error": val_err}
 
+    # Anti-premature scope enforcement: remove un-taught upcoming syllabus subtopics
+    sanitized_dict = sanitize_premature_content(
+        validated.model_dump(),
+        forbidden_upcoming_concepts=guardrail["forbidden_upcoming_concepts"],
+        transcript_window=transcript_window,
+    )
+    validated = StructuredContentPayload.model_validate(sanitized_dict)
+
     # Validate visualization syntax before sending to projector
     viz_dict = validated.visualization.model_dump() if validated.visualization else None
     if viz_dict and viz_dict.get("code"):
@@ -435,33 +539,71 @@ async def process_transcript_window(
         )
 
     viz_t0 = time.perf_counter()
-    order_idx = len(previous_contents)
     content_approval = "pending_review" if session.require_teacher_approval else "approved"
-    content_row = GeneratedContent(
-        session_id=session.id,
-        order_index=order_idx,
-        topic=validated.topic,
-        subtopic=validated.subtopic,
-        title=validated.title,
-        content_type=validated.content_type,
-        priority=validated.priority,
-        explanation=validated.explanation,
-        definitions=[d.model_dump() for d in validated.definitions],
-        bullet_points=validated.bullet_points,
-        examples=[e.model_dump() for e in validated.examples],
-        formula=validated.formula.model_dump() if validated.formula else None,
-        visualization=viz_dict,
-        comparison_data=validated.comparison_data.model_dump() if validated.comparison_data else None,
-        references=[r.model_dump() for r in validated.references],
-        source_type=validated.source_type,
-        confidence=validated.confidence,
-        timestamp_sec=timestamp_sec,
-        layout_hint=validated.layout_hint,
-        concept_id=alignment_res.get("primary_concept_id"),
-        approval_status=content_approval,
-    )
-    db.add(content_row)
-    db.flush()
+    primary_concept_id = alignment_res.get("primary_concept_id")
+
+    # Incremental section enrichment: extend active same-concept board when intent stays within explanation/definition
+    matching_existing: GeneratedContent | None = None
+    if primary_concept_id and previous_contents:
+        for prev in reversed(previous_contents):
+            if (
+                prev.concept_id == primary_concept_id
+                and prev.content_type == validated.content_type
+                and validated.content_type in ("definition", "explanation")
+            ):
+                matching_existing = prev
+                break
+
+    if matching_existing is not None:
+        content_row = matching_existing
+        if validated.explanation and validated.explanation not in (content_row.explanation or ""):
+            content_row.explanation = (
+                f"{content_row.explanation}\n\n{validated.explanation}".strip()
+                if content_row.explanation
+                else validated.explanation
+            )
+        existing_bullets = list(content_row.bullet_points or [])
+        for b in validated.bullet_points:
+            if b not in existing_bullets:
+                existing_bullets.append(b)
+        content_row.bullet_points = existing_bullets
+        existing_defs = list(content_row.definitions or [])
+        seen_terms = {str(d.get("term", "")).lower() for d in existing_defs}
+        for d in validated.definitions:
+            if d.term.lower() not in seen_terms:
+                existing_defs.append(d.model_dump())
+        content_row.definitions = existing_defs
+        if viz_dict and viz_dict.get("code") and not content_row.visualization:
+            content_row.visualization = viz_dict
+        content_row.timestamp_sec = timestamp_sec
+        db.flush()
+    else:
+        order_idx = len(previous_contents)
+        content_row = GeneratedContent(
+            session_id=session.id,
+            order_index=order_idx,
+            topic=validated.topic,
+            subtopic=validated.subtopic,
+            title=validated.title,
+            content_type=validated.content_type,
+            priority=validated.priority,
+            explanation=validated.explanation,
+            definitions=[d.model_dump() for d in validated.definitions],
+            bullet_points=validated.bullet_points,
+            examples=[e.model_dump() for e in validated.examples],
+            formula=validated.formula.model_dump() if validated.formula else None,
+            visualization=viz_dict,
+            comparison_data=validated.comparison_data.model_dump() if validated.comparison_data else None,
+            references=[r.model_dump() for r in validated.references],
+            source_type=validated.source_type,
+            confidence=validated.confidence,
+            timestamp_sec=timestamp_sec,
+            layout_hint=validated.layout_hint,
+            concept_id=primary_concept_id,
+            approval_status=content_approval,
+        )
+        db.add(content_row)
+        db.flush()
 
     if viz_dict and viz_dict.get("code"):
         db.add(
@@ -510,15 +652,27 @@ async def process_transcript_window(
 
     db.commit()
     record_latency(db, "visualization", (time.perf_counter() - viz_t0) * 1000.0, session.id)
+    new_screen_state = apply_automatic_adaptation(
+        session_id=session.id,
+        intent=intent_res.intent,
+        active_concept_id=primary_concept_id,
+        active_concept_title=current_topic,
+    )
     canonical = rebuild_canonical_document(db, session)
     record_latency(db, "end_to_end", (time.perf_counter() - e2e_start) * 1000.0, session.id)
 
-    content_dict = canonical["sections"][-1] if canonical["sections"] else {}
+    content_dict = next(
+        (s for s in canonical["sections"] if s.get("id") == content_row.id),
+        canonical["sections"][-1] if canonical["sections"] else {},
+    )
     await ws_manager.emit(
         session.id,
         "content_generated",
         {
             "content": content_dict,
+            "incremental_update": matching_existing is not None,
+            "ptavo_intent": intent_res.intent,
+            "screen_state": new_screen_state,
             "provider": llm_res.provider_used,
             "model": llm_res.model_used,
         },

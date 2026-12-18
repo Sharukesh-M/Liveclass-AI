@@ -360,7 +360,7 @@ def render_mobile_mic_html(pairing_id: str, token: str, lecture_title: str) -> s
         }}
         usingFallback = false;
         pc = new RTCPeerConnection({{
-          iceServers: [{{ urls: "stun:stun.l.google.com:19302" }}],
+          iceServers: [],
         }});
 
         stream.getTracks().forEach((track) => pc.addTrack(track, stream));

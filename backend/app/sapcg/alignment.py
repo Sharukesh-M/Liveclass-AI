@@ -17,6 +17,8 @@ from app.database.models import (
     LectureSession,
     Topic,
 )
+from app.ptavo.intent import INTENT_TO_CONTENT_TYPE
+from app.ptavo.state_engine import compute_next_teaching_state, map_coverage_to_teaching, map_teaching_to_coverage
 from app.rag.hybrid_rag import hybrid_rag
 from app.utils.logger import get_logger
 from app.utils.metrics import record_latency
@@ -141,6 +143,7 @@ def align_transcript_to_concept_graph(
     timestamp_sec: float,
     rag_hits: list[dict[str, Any]],
     transcript_segment_id: str | None = None,
+    intent: str = "explanation",
 ) -> dict[str, Any]:
     """
     Modules B, C, D:
@@ -227,6 +230,7 @@ def align_transcript_to_concept_graph(
         # Apply state progression ONLY for High-confidence auto_applied matches
         if approval_status == "auto_applied" and idx == 0:
             prev_state = node.coverage_state or "pending"
+            prev_teaching = getattr(node, "teaching_state", None) or map_coverage_to_teaching(prev_state)
             node.evidence_count = (node.evidence_count or 0) + 1
             node.confidence_score = max(float(node.confidence_score or 0.0), score)
             node.last_discussed_at = datetime.now(timezone.utc)
@@ -241,15 +245,38 @@ def align_transcript_to_concept_graph(
             )
             node.evidence_timestamps = stamps[-25:]
 
-            if proposed_state != prev_state and not (prev_state == "covered" and proposed_state == "partial"):
-                node.coverage_state = proposed_state
+            # Accumulate verified teacher explanation snippet for this concept
+            snippet = transcript_window.strip()[:420]
+            if snippet and snippet not in (node.teacher_explanation or ""):
+                node.teacher_explanation = (
+                    f"{node.teacher_explanation}\n{snippet}".strip()[:2000]
+                    if node.teacher_explanation
+                    else snippet
+                )
+            if intent:
+                node.associated_viz_type = INTENT_TO_CONTENT_TYPE.get(intent, intent)
+
+            next_teaching = compute_next_teaching_state(
+                current_state=prev_teaching,
+                similarity_score=score,
+                evidence_count_after=node.evidence_count,
+                word_count=len(transcript_window.split()),
+                intent=intent,
+            )
+            node.teaching_state = next_teaching
+            effective_coverage = map_teaching_to_coverage(next_teaching)
+            if effective_coverage == "pending" and proposed_state in ("partial", "covered"):
+                effective_coverage = proposed_state
+
+            if effective_coverage != prev_state and not (prev_state == "covered" and effective_coverage == "partial"):
+                node.coverage_state = effective_coverage
                 db.add(
                     ConceptCoverageHistory(
                         concept_id=node.id,
                         session_id=session.id,
                         previous_state=prev_state,
-                        new_state=proposed_state,
-                        reason=f"High-confidence alignment ({score:.2f}) from lecture window",
+                        new_state=effective_coverage,
+                        reason=f"High-confidence PTAVO alignment ({score:.2f}, {next_teaching}) from lecture window",
                         changed_by="system_high_conf",
                     )
                 )
@@ -437,6 +464,7 @@ def apply_teacher_alignment_decision(
 
     if new_state != prev_state:
         concept.coverage_state = new_state
+        concept.teaching_state = map_coverage_to_teaching(new_state)
         db.add(
             ConceptCoverageHistory(
                 concept_id=concept.id,
@@ -447,6 +475,8 @@ def apply_teacher_alignment_decision(
                 changed_by="teacher",
             )
         )
+    elif getattr(concept, "teaching_state", "PENDING") in ("PENDING", "NEEDS_REVIEW"):
+        concept.teaching_state = "IN_PROGRESS" if new_state == "partial" else "COMPLETED"
     _sync_topic_coverage(db, concept)
 
     lcm = (

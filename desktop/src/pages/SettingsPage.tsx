@@ -12,6 +12,7 @@ import {
   Search,
   Settings,
   Shield,
+  Sliders,
   Trash2,
   UserCheck,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import { api } from '@/services/api';
 import type { AIProviderConfigItem, AudioDeviceItem, VoiceProfileItem } from '@/types/liveclass';
 
 type SettingsSection =
+  | 'teacher_preferences'
   | 'general'
   | 'institution'
   | 'audio'
@@ -40,6 +42,7 @@ type SettingsSection =
   | 'about';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'teacher_preferences', label: 'Teacher Preferences', icon: Sliders },
   { id: 'general', label: 'General', icon: Settings },
   { id: 'institution', label: 'Institution & ERP', icon: Building2 },
   { id: 'audio', label: 'Audio', icon: Mic },
@@ -56,7 +59,7 @@ const SECTIONS: Array<{ id: SettingsSection; label: string; icon: React.Componen
 export const SettingsPage: React.FC<{ onSettingsSaved?: () => void }> = ({ onSettingsSaved }) => {
   const { notify } = useToast();
   const recorder = useWavRecorder();
-  const [section, setSection] = useState<SettingsSection>('general');
+  const [section, setSection] = useState<SettingsSection>('teacher_preferences');
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<Record<string, Record<string, unknown>>>({});
   const [providers, setProviders] = useState<AIProviderConfigItem[]>([]);
@@ -131,6 +134,7 @@ export const SettingsPage: React.FC<{ onSettingsSaved?: () => void }> = ({ onSet
   const doc = (settings.document || {}) as Record<string, unknown>;
   const erp = (settings.erp || {}) as Record<string, unknown>;
   const priv = (settings.privacy || {}) as Record<string, unknown>;
+  const tPrefs = (settings.teacher_preferences || {}) as Record<string, unknown>;
   const storageInfo = (diagnostics?.storage || {}) as Record<string, unknown>;
   const dbInfo = (diagnostics?.database || {}) as Record<string, unknown>;
 
@@ -161,6 +165,127 @@ export const SettingsPage: React.FC<{ onSettingsSaved?: () => void }> = ({ onSet
 
       {/* Active Settings Panel */}
       <div className="rounded-2xl border border-brand-teaRose/70 bg-white p-6 shadow-card lg:col-span-9 space-y-5">
+        {section === 'teacher_preferences' && (
+          <div className="space-y-4">
+            <h3 className="font-display text-lg font-bold text-ink-primary">
+              Teacher Classroom &amp; Visualization Preferences
+            </h3>
+            <p className="text-xs text-ink-muted">
+              Saved across sessions for live classroom adaptation, board sizing, and concept completion confirmation.
+            </p>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="text-xs font-medium text-ink-secondary">Visualization Control</label>
+                <select
+                  value={String(tPrefs.visualization_mode || 'automatic')}
+                  onChange={(e) => updateGroup('teacher_preferences', 'visualization_mode', e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-brand-teaRose bg-white px-3 py-2 text-sm"
+                >
+                  <option value="automatic">Automatic (PTAVO Context-Driven)</option>
+                  <option value="manual">Manual Teacher Triggered</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-ink-secondary">Preferred Visualization Style</label>
+                <select
+                  value={String(tPrefs.preferred_viz_style || 'concept_map')}
+                  onChange={(e) => updateGroup('teacher_preferences', 'preferred_viz_style', e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-brand-teaRose bg-white px-3 py-2 text-sm"
+                >
+                  <option value="concept_map">Progressive Concept Map</option>
+                  <option value="diagram_first">Diagram / Flowchart First</option>
+                  <option value="balanced">Balanced Notes + Diagrams</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-ink-secondary">Content Density</label>
+                <select
+                  value={String(tPrefs.content_density || 'balanced')}
+                  onChange={(e) => updateGroup('teacher_preferences', 'content_density', e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-brand-teaRose bg-white px-3 py-2 text-sm"
+                >
+                  <option value="compact">Compact Classroom Cards</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="detailed">Detailed Academic Reference</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-ink-secondary">Projector Text Size</label>
+                <select
+                  value={String(tPrefs.text_size || 'large')}
+                  onChange={(e) => updateGroup('teacher_preferences', 'text_size', e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-brand-teaRose bg-white px-3 py-2 text-sm"
+                >
+                  <option value="standard">Standard</option>
+                  <option value="large">Large Classroom</option>
+                  <option value="projector_xl">Extra-Large Hall Projection</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-ink-secondary">Display Layout Mode</label>
+                <select
+                  value={String(tPrefs.display_layout || 'hybrid')}
+                  onChange={(e) => updateGroup('teacher_preferences', 'display_layout', e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-brand-teaRose bg-white px-3 py-2 text-sm"
+                >
+                  <option value="hybrid">Hybrid Adaptive (AI + Voice)</option>
+                  <option value="split_board">Split Notes &amp; Concept Graph</option>
+                  <option value="focus_visual">Visual-First Projector</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-ink-secondary">Screen Transition Speed</label>
+                <select
+                  value={String(tPrefs.transition_speed || 'smooth')}
+                  onChange={(e) => updateGroup('teacher_preferences', 'transition_speed', e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-brand-teaRose bg-white px-3 py-2 text-sm"
+                >
+                  <option value="smooth">Smooth (300ms)</option>
+                  <option value="instant">Instant Switch</option>
+                  <option value="minimal">Minimal Motion</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-ink-secondary">
+                  Voice Command Sensitivity ({Number(tPrefs.voice_command_sensitivity || 0.72).toFixed(2)})
+                </label>
+                <input
+                  type="range"
+                  min={0.45}
+                  max={0.95}
+                  step={0.05}
+                  value={Number(tPrefs.voice_command_sensitivity || 0.72)}
+                  onChange={(e) =>
+                    updateGroup('teacher_preferences', 'voice_command_sensitivity', Number(e.target.value))
+                  }
+                  className="mt-2 w-full accent-brand-roseGold"
+                />
+              </div>
+              <div className="space-y-2 pt-2">
+                <label className="flex items-center gap-2 text-xs font-medium text-ink-primary">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(tPrefs.auto_zoom_enabled ?? true)}
+                    onChange={(e) => updateGroup('teacher_preferences', 'auto_zoom_enabled', e.target.checked)}
+                    className="accent-brand-roseGold h-4 w-4"
+                  />
+                  Enable automatic zoom/focus transitions
+                </label>
+                <label className="flex items-center gap-2 text-xs font-medium text-ink-primary">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(tPrefs.auto_confirm_concept_completion ?? false)}
+                    onChange={(e) =>
+                      updateGroup('teacher_preferences', 'auto_confirm_concept_completion', e.target.checked)
+                    }
+                    className="accent-brand-roseGold h-4 w-4"
+                  />
+                  Auto-confirm concept completion at high confidence
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
         {section === 'general' && (
           <div className="space-y-4">
             <h3 className="font-display text-lg font-bold text-ink-primary">General Preferences</h3>

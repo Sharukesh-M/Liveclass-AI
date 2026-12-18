@@ -31,6 +31,80 @@ class AudioChunkMetrics:
     vad_speech_ratio: float
     has_speech: bool
     duration_sec: float
+    speech_probability: float = 0.0
+    vad_backend: str = "energy-spectral"
+
+
+_SILERO_MODEL: Any = None
+_SILERO_TRIED: bool = False
+
+
+def _get_silero_vad_model() -> Any:
+    """Lazily loads Silero VAD when locally cached without forcing offline network hangs."""
+    global _SILERO_MODEL, _SILERO_TRIED
+    if _SILERO_TRIED:
+        return _SILERO_MODEL
+    _SILERO_TRIED = True
+    try:
+        import os
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return None
+        from silero_vad import load_silero_vad  # type: ignore
+
+        _SILERO_MODEL = load_silero_vad()
+    except Exception:
+        _SILERO_MODEL = None
+    return _SILERO_MODEL
+
+
+def _silero_speech_probability(samples: np.ndarray, sample_rate: int) -> float | None:
+    model = _get_silero_vad_model()
+    if model is None or torch is None or sample_rate != 16000 or len(samples) < 512:
+        return None
+    try:
+        win = 512
+        probs: list[float] = []
+        step = 512
+        tensor_audio = torch.from_numpy(samples.astype(np.float32))
+        for start in range(0, len(samples) - win + 1, step):
+            chunk = tensor_audio[start : start + win]
+            p = float(model(chunk, 16000).item())
+            probs.append(p)
+        if not probs:
+            return None
+        probs.sort(reverse=True)
+        top_n = max(1, len(probs) // 4)
+        return round(float(sum(probs[:top_n]) / top_n), 3)
+    except Exception:
+        return None
+
+
+def _compute_speech_band_ratio(samples: np.ndarray, sample_rate: int) -> float:
+    if len(samples) < 256 or sample_rate < 4000:
+        return 0.0
+    frame_len = min(2048, len(samples))
+    hop = max(256, frame_len // 2)
+    n_frames = 1 + max(0, (len(samples) - frame_len) // hop)
+    # Pick top-energy frames so leading/trailing silence in a 10s chunk does not skew spectral band ratio
+    frame_energies = [
+        (float(np.mean(samples[i * hop : i * hop + frame_len] ** 2)), i * hop)
+        for i in range(n_frames)
+    ]
+    frame_energies.sort(key=lambda x: x[0], reverse=True)
+    top_offsets = [off for energy, off in frame_energies[: max(1, min(6, len(frame_energies)))] if energy > 1e-9]
+    if not top_offsets:
+        return 0.0
+    win_fn = np.hanning(frame_len)
+    freqs = np.fft.rfftfreq(frame_len, d=1.0 / sample_rate)
+    band_mask = (freqs >= 100.0) & (freqs <= 3800.0)
+    total_energy = 0.0
+    speech_energy = 0.0
+    for off in top_offsets:
+        seg = samples[off : off + frame_len]
+        spec = np.abs(np.fft.rfft(seg * win_fn)) ** 2
+        total_energy += float(np.sum(spec))
+        speech_energy += float(np.sum(spec[band_mask]))
+    return max(0.0, min(1.0, speech_energy / (total_energy + 1e-9)))
 
 
 def list_audio_input_devices() -> list[dict[str, Any]]:
@@ -178,12 +252,13 @@ def suppress_noise(samples: np.ndarray, sample_rate: int = 16000, enabled: bool 
 
 def detect_voice_activity(samples: np.ndarray, sample_rate: int = 16000) -> AudioChunkMetrics:
     """
-    Detects voice activity using frame-level energy & zero-crossing speech bands,
-    reporting RMS, noise floor, SNR, and speech ratio.
+    Separates speech detection (VAD) from speaker identity verification:
+    combines frame-level energy dynamics, 100-3800 Hz speech-band energy concentration,
+    and Silero VAD probability when available.
     """
     duration_sec = len(samples) / float(max(1, sample_rate))
     if len(samples) == 0:
-        return AudioChunkMetrics(0.0, 0.0, 0.0, 0.0, False, 0.0)
+        return AudioChunkMetrics(0.0, 0.0, 0.0, 0.0, False, 0.0, 0.0, "energy-spectral")
 
     rms_total = float(np.sqrt(np.mean(samples**2)))
     frame_len = max(160, int(0.03 * sample_rate))  # 30ms frames
@@ -197,7 +272,20 @@ def detect_voice_activity(samples: np.ndarray, sample_rate: int = 16000) -> Audi
     speech_ratio = float(np.mean(speech_frames))
 
     snr_db = float(20.0 * np.log10((rms_total + 1e-6) / (noise_floor + 1e-6)))
-    has_speech = speech_ratio >= 0.06 and rms_total >= 0.005
+    band_ratio = _compute_speech_band_ratio(samples, sample_rate)
+
+    silero_prob = _silero_speech_probability(samples, sample_rate)
+    vad_backend = "energy+silero" if silero_prob is not None else "energy-spectral"
+    energy_prob = min(1.0, speech_ratio * 2.2) * (0.65 + 0.35 * band_ratio)
+    speech_prob = (
+        round(0.55 * silero_prob + 0.45 * energy_prob, 3)
+        if silero_prob is not None
+        else round(energy_prob, 3)
+    )
+
+    has_speech = speech_ratio >= 0.06 and rms_total >= 0.005 and band_ratio >= 0.35
+    if silero_prob is not None and silero_prob < 0.22 and speech_ratio < 0.25:
+        has_speech = False
 
     return AudioChunkMetrics(
         rms_level=round(rms_total, 5),
@@ -206,6 +294,8 @@ def detect_voice_activity(samples: np.ndarray, sample_rate: int = 16000) -> Audi
         vad_speech_ratio=round(speech_ratio, 3),
         has_speech=has_speech,
         duration_sec=round(duration_sec, 2),
+        speech_probability=speech_prob,
+        vad_backend=vad_backend,
     )
 
 

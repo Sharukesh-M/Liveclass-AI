@@ -24,6 +24,7 @@ import {
   UploadZone,
 } from '@/components/ui/DesignSystem';
 import { WirelessMicPairingPanel } from '@/components/audio/WirelessMicPairingPanel';
+import { VoiceVerificationTestCard } from '@/components/audio/VoiceVerificationTestCard';
 import { useToast } from '@/components/ui/ToastContext';
 import { useWavRecorder } from '@/hooks/useWavRecorder';
 import { useWirelessMicHost } from '@/hooks/useWirelessMicHost';
@@ -764,6 +765,25 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
                   </SecondaryButton>
                 </div>
               </div>
+
+              {form.speaker_profile_id && (
+                <VoiceVerificationTestCard
+                  profileId={form.speaker_profile_id}
+                  threshold={form.voice_confidence_threshold}
+                  onThresholdSuggested={(nextThreshold) =>
+                    setForm((prev) => ({ ...prev, voice_confidence_threshold: nextThreshold }))
+                  }
+                  recordSample={async (ms) => {
+                    if (form.audio_source_mode === 'wireless_phone') {
+                      if (!wirelessHost.remoteStream) {
+                        throw new Error('Connect your Android phone and tap Start Microphone first.');
+                      }
+                      return recorder.recordOneShot(ms, wirelessHost.remoteStream);
+                    }
+                    return recorder.recordOneShot(ms);
+                  }}
+                />
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

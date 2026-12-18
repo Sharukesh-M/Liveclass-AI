@@ -12,9 +12,15 @@ from app.database.models import (
     ExamQuestion,
     QuestionConceptMapping,
     Subject,
+    TextbookFigure,
     Topic,
     Unit,
     UploadedDocument,
+)
+from app.ptavo.state_engine import (
+    PTAVO_TEACHING_STATES,
+    compute_graph_layout,
+    map_coverage_to_teaching,
 )
 from app.utils.text import extract_keywords
 from app.utils.logger import get_logger
@@ -300,12 +306,37 @@ def serialize_subject_concept_graph(
         else:
             ai_q_by_concept.setdefault(qm.concept_id, []).append(entry)
 
+    figs = db.query(TextbookFigure).filter(TextbookFigure.subject_id == subject_id).all()
+    figs_by_doc_page: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for f in figs:
+        figs_by_doc_page.setdefault((f.document_id, f.page_number), []).append(
+            {
+                "id": f.id,
+                "document_id": f.document_id,
+                "page_number": f.page_number,
+                "figure_label": f.figure_label,
+                "caption": f.caption,
+                "kind": f.kind,
+                "image_url": f"/api/documents/figures/{f.id}/image",
+            }
+        )
+
     serialized_nodes = []
     counts = {"pending": 0, "partial": 0, "covered": 0}
+    teaching_state_counts = {st: 0 for st in PTAVO_TEACHING_STATES}
     for n in nodes:
         state = n.coverage_state if n.coverage_state in counts else "pending"
         counts[state] += 1
+        t_state = (getattr(n, "teaching_state", "") or "").upper()
+        if t_state not in teaching_state_counts:
+            t_state = map_coverage_to_teaching(state)
+        teaching_state_counts[t_state] += 1
         u = unit_map.get(n.unit_id) if n.unit_id else None
+        matched_figs = (
+            figs_by_doc_page.get((n.source_document_id, n.textbook_page), [])
+            if n.source_document_id and n.textbook_page
+            else []
+        )
         serialized_nodes.append(
             {
                 "id": n.id,
@@ -313,14 +344,19 @@ def serialize_subject_concept_graph(
                 "unit_id": n.unit_id,
                 "unit_title": f"Unit {u.unit_number}: {u.title}" if u else "",
                 "topic_id": n.topic_id,
+                "parent_concept_id": getattr(n, "parent_concept_id", None),
                 "title": n.title,
                 "subtopic": n.subtopic,
                 "description": n.description,
+                "teacher_explanation": getattr(n, "teacher_explanation", "") or "",
+                "associated_viz_type": getattr(n, "associated_viz_type", "") or "",
                 "keywords": n.keywords or [],
                 "source_document_id": n.source_document_id,
                 "textbook_source": n.textbook_source,
                 "textbook_page": n.textbook_page,
+                "textbook_figures": matched_figs,
                 "coverage_state": state,
+                "teaching_state": t_state,
                 "confidence_score": round(float(n.confidence_score or 0.0), 3),
                 "is_teacher_confirmed": n.is_teacher_confirmed,
                 "evidence_count": n.evidence_count,
@@ -348,6 +384,16 @@ def serialize_subject_concept_graph(
         if e.approval_status != "rejected"
     ]
 
+    layout_info = compute_graph_layout(serialized_nodes, serialized_edges)
+    for node_dict in serialized_nodes:
+        pos = layout_info["positions"].get(str(node_dict["id"]))
+        if pos:
+            node_dict["x"] = pos["x"]
+            node_dict["y"] = pos["y"]
+            node_dict["depth"] = pos["depth"]
+            node_dict["in_degree"] = pos["in_degree"]
+            node_dict["out_degree"] = pos["out_degree"]
+
     total = len(serialized_nodes)
     progress_pct = round(((counts["covered"] + 0.5 * counts["partial"]) / total) * 100, 1) if total > 0 else 0.0
 
@@ -356,7 +402,10 @@ def serialize_subject_concept_graph(
         "session_id": session_id,
         "total_concepts": total,
         "counts": counts,
+        "teaching_state_counts": teaching_state_counts,
         "coverage_pct": progress_pct,
         "nodes": serialized_nodes,
         "edges": serialized_edges,
+        "layout_meta": layout_info["canvas"],
+        "graph_metrics": layout_info["graph_metrics"],
     }

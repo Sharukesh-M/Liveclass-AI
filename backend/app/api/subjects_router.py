@@ -9,9 +9,10 @@ from sqlalchemy.orm import Session
 
 from app.api.schemas import SubjectCreate, SubjectUpdate, TopicCoverageUpdate, TopicCreate, UnitCreate
 from app.config import get_settings
-from app.database.models import DocumentChunk, Subject, Syllabus, Topic, Unit, UploadedDocument
+from app.database.models import DocumentChunk, Subject, Syllabus, TextbookFigure, Topic, Unit, UploadedDocument
 from app.database.session import get_db
 from app.rag.hybrid_rag import hybrid_rag
+from app.rag.multimodal_ingest import extract_multimodal_from_pdf
 from app.rag.pdf_ingest import extract_pdf_chunks, extract_syllabus_topics
 from app.sapcg.graph_builder import build_initial_concept_graph
 from app.sapcg.questions import ingest_question_paper_pdf
@@ -250,7 +251,14 @@ async def upload_subject_document(
 
     try:
         page_count, chunks, _headings = extract_pdf_chunks(saved_path)
-        for ch in chunks:
+        figures, extra_chunks = extract_multimodal_from_pdf(
+            saved_path,
+            subject_id=subject_id,
+            document_id=doc.id,
+            start_chunk_index=len(chunks),
+        )
+        all_chunks = list(chunks) + list(extra_chunks)
+        for ch in all_chunks:
             db.add(
                 DocumentChunk(
                     document_id=doc.id,
@@ -263,8 +271,25 @@ async def upload_subject_document(
                     content=ch.content,
                 )
             )
+        for fig in figures:
+            db.add(
+                TextbookFigure(
+                    subject_id=subject_id,
+                    document_id=doc.id,
+                    unit_id=doc.unit_id,
+                    page_number=fig.page_number,
+                    figure_label=fig.figure_label,
+                    caption=fig.caption,
+                    kind=fig.kind,
+                    image_path=fig.image_path,
+                    related_text=fig.related_text,
+                    keywords=fig.keywords,
+                    width=fig.width,
+                    height=fig.height,
+                )
+            )
         doc.page_count = page_count
-        doc.chunk_count = len(chunks)
+        doc.chunk_count = len(all_chunks)
         db.commit()
 
         hybrid_rag.index_document_chunks(db, doc)

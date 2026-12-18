@@ -66,6 +66,33 @@ def test_llm_structured_json_validation_and_repair():
     assert validated_no_ref.source_type == "unverified_general"
     assert validated_no_ref.references == []
 
+    # Null list fields emitted by LLMs must coerce cleanly without validation retry errors
+    raw_with_null_fields = """{
+      "topic": "Python Basics",
+      "subtopic": null,
+      "title": "Variables & Types",
+      "content_type": "explanation",
+      "explanation": "Variables bind names to objects.",
+      "definitions": null,
+      "bullet_points": null,
+      "examples": null,
+      "formula": null,
+      "visualization": null,
+      "comparison_data": null
+    }"""
+    validated_nulls, err3 = llm_manager.parse_and_validate_content(
+        raw_text=raw_with_null_fields,
+        session_id="sess-null-test",
+        timestamp_sec=5.0,
+        verified_references=[],
+        allow_general_llm_fallback=True,
+    )
+    assert err3 == ""
+    assert validated_nulls is not None
+    assert validated_nulls.examples == []
+    assert validated_nulls.definitions == []
+    assert validated_nulls.bullet_points == []
+
 
 def test_mermaid_and_graphviz_validation():
     good = validate_and_repair_mermaid("```mermaid\nA[Start] --> B[Verify]<br/>C\n```")

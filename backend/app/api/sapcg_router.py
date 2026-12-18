@@ -30,6 +30,7 @@ from app.database.session import get_db
 from app.sapcg.alignment import _sync_topic_coverage, apply_teacher_alignment_decision
 from app.sapcg.graph_builder import build_initial_concept_graph, serialize_subject_concept_graph
 from app.sapcg.questions import generate_ai_practice_questions
+from app.ptavo.state_engine import map_coverage_to_teaching, map_teaching_to_coverage
 from app.websocket.manager import ws_manager
 
 router = APIRouter(prefix="/api/sapcg", tags=["sapcg"])
@@ -57,17 +58,21 @@ def create_concept_node(subject_id: str, req: ConceptNodeCreate, db: Session = D
     if not subject:
         raise HTTPException(status_code=404, detail="Subject not found.")
     count = db.query(ConceptNode).filter(ConceptNode.subject_id == subject_id).count()
+    t_state = req.teaching_state or map_coverage_to_teaching(req.coverage_state)
+    c_state = map_teaching_to_coverage(t_state) if req.teaching_state else req.coverage_state
     node = ConceptNode(
         subject_id=subject_id,
         unit_id=req.unit_id or None,
         topic_id=req.topic_id or None,
+        parent_concept_id=req.parent_concept_id or None,
         title=req.title.strip(),
         subtopic=req.subtopic.strip(),
         description=req.description.strip(),
         keywords=req.keywords,
         textbook_source=req.textbook_source.strip(),
         textbook_page=req.textbook_page,
-        coverage_state=req.coverage_state,
+        coverage_state=c_state,
+        teaching_state=t_state,
         is_teacher_confirmed=True,
         order_index=count,
     )
@@ -82,14 +87,20 @@ def update_concept_node(concept_id: str, req: ConceptNodeUpdate, db: Session = D
     if not node:
         raise HTTPException(status_code=404, detail="Concept node not found.")
     prev_state = node.coverage_state
-    for k, v in req.model_dump(exclude_none=True).items():
+    updates = req.model_dump(exclude_none=True)
+    if "teaching_state" in updates and "coverage_state" not in updates:
+        updates["coverage_state"] = map_teaching_to_coverage(updates["teaching_state"])
+    elif "coverage_state" in updates and "teaching_state" not in updates:
+        updates["teaching_state"] = map_coverage_to_teaching(updates["coverage_state"])
+    for k, v in updates.items():
         setattr(node, k, v)
-    if req.coverage_state and req.coverage_state != prev_state:
+    effective_new = updates.get("coverage_state")
+    if effective_new and effective_new != prev_state:
         db.add(
             ConceptCoverageHistory(
                 concept_id=node.id,
                 previous_state=prev_state,
-                new_state=req.coverage_state,
+                new_state=effective_new,
                 reason="Updated manually by teacher",
                 changed_by="teacher",
             )

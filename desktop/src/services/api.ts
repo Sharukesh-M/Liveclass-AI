@@ -122,6 +122,28 @@ export const api = {
   },
   deleteVoiceProfile: (id: string) =>
     request<{ deleted: boolean }>(`/api/audio/voice-profiles/${id}`, { method: 'DELETE' }),
+  verifyVoiceSample: (profileId: string, wavBlob: Blob, threshold = 0.62) => {
+    const fd = new FormData();
+    fd.append('profile_id', profileId);
+    fd.append('threshold', String(threshold));
+    fd.append('file', wavBlob, 'verify-sample.wav');
+    return request<{
+      speaker_label: string;
+      confidence: number;
+      is_uncertain: boolean;
+      model_used: string;
+      status_code: string;
+      ptavo_status: string;
+      teacher_detected: boolean;
+      has_speech: boolean;
+      snr_db: number;
+      speech_probability: number;
+      vad_backend?: string;
+      recommended_threshold: number;
+      reason: string;
+      overlap_suspected: boolean;
+    }>('/api/audio/verify-sample', { method: 'POST', body: fd });
+  },
 
   // Lectures
   listLectures: (params?: { q?: string; subject_id?: string; status?: string }) => {
@@ -150,6 +172,15 @@ export const api = {
     ),
   deleteLecture: (sessionId: string) =>
     request<{ deleted: boolean }>(`/api/lectures/${sessionId}`, { method: 'DELETE' }),
+  getScreenControl: (sessionId: string) =>
+    request<import('../types/liveclass').ScreenOrchestrationState>(
+      `/api/lectures/${sessionId}/screen-control`,
+    ),
+  updateScreenControl: (sessionId: string, payload: Record<string, unknown>) =>
+    request<import('../types/liveclass').ScreenOrchestrationState>(
+      `/api/lectures/${sessionId}/screen-control`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
   sendAudioChunk: (
     sessionId: string,
     chunkIndex: number,
@@ -240,6 +271,18 @@ export const api = {
         boards: payload?.boards || [],
         diagram_pngs: payload?.diagram_pngs || {},
       }),
+    }),
+  exportCompletePdf: (sessionId: string, diagramPngs?: Record<string, string>) =>
+    request<{
+      id: string;
+      session_id: string;
+      title: string;
+      page_count: number;
+      file_size_bytes: number;
+      created_at: string;
+    }>(`/api/documents/lectures/${sessionId}/export-complete-pdf`, {
+      method: 'POST',
+      body: JSON.stringify({ diagram_pngs: diagramPngs || {} }),
     }),
   listGeneratedPdfs: () =>
     request<

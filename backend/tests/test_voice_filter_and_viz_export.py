@@ -164,6 +164,25 @@ def test_audio_pipeline_blocks_unregistered_and_exports_separate_visualizations(
         )
         assert reenroll.status_code == 200
 
+        # Pre-lecture Voice Verification Test endpoint (/api/audio/verify-sample)
+        v_teacher = client.post(
+            "/api/audio/verify-sample",
+            data={"profile_id": profile_id, "threshold": "0.62"},
+            files={"file": ("teacher_test.wav", teacher_wav, "audio/wav")},
+        )
+        assert v_teacher.status_code == 200
+        assert v_teacher.json()["teacher_detected"] is True
+        assert v_teacher.json()["ptavo_status"] == "Teacher detected"
+
+        v_student = client.post(
+            "/api/audio/verify-sample",
+            data={"profile_id": profile_id, "threshold": "0.62"},
+            files={"file": ("student_test.wav", student_wav, "audio/wav")},
+        )
+        assert v_student.status_code == 200
+        assert v_student.json()["teacher_detected"] is False
+        assert v_student.json()["ptavo_status"] in ("Teacher not detected", "Uncertain speaker")
+
         # Create lecture WITHOUT profile -> missing enrollment must block automatic STT
         lec_no_prof = client.post(
             "/api/lectures",

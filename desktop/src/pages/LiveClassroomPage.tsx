@@ -23,9 +23,12 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Undo2,
   Unlock,
   Wifi,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { WirelessMicPairingPanel } from '@/components/audio/WirelessMicPairingPanel';
 import {
@@ -42,6 +45,7 @@ import { useToast } from '@/components/ui/ToastContext';
 import { ConceptGraphPanel } from '@/components/visuals/ConceptGraphPanel';
 import { svgMarkupToPngDataUrl } from '@/components/visuals/DiagramRenderer';
 import { useLectureSocket } from '@/hooks/useLectureSocket';
+import { useAdaptiveScreen } from '@/hooks/useAdaptiveScreen';
 import { useWavRecorder } from '@/hooks/useWavRecorder';
 import { useWirelessMicHost } from '@/hooks/useWirelessMicHost';
 import { IDLEBoardComposer } from '@/layouts/idle/IDLEBoardComposer';
@@ -59,6 +63,7 @@ import type {
   ConceptAlignmentEvidenceItem,
   LectureSummary,
   SubjectConceptGraph,
+  ScreenOrchestrationState,
   TranscriptSegmentItem,
   WirelessMicPairingState,
 } from '@/types/liveclass';
@@ -80,9 +85,12 @@ type VoiceVerificationState =
   | 'teacher_detected'
   | 'verifying_speaker'
   | 'registered_teacher_verified'
+  | 'uncertain_speaker'
   | 'unregistered_voice_ignored'
   | 'no_teacher_speech'
   | 'verification_unavailable'
+  | 'microphone_disconnected'
+  | 'audio_processing_error'
   | 'manual_fallback_active';
 
 const VOICE_STATUS_META: Record<
@@ -104,18 +112,33 @@ const VOICE_STATUS_META: Record<
     cls: 'border-emerald-200 bg-emerald-50 text-emerald-800',
     badgeVariant: 'success',
   },
+  uncertain_speaker: {
+    label: 'Uncertain speaker',
+    cls: 'border-amber-300 bg-amber-50 text-amber-900',
+    badgeVariant: 'warning',
+  },
   unregistered_voice_ignored: {
     label: 'Unregistered voice ignored',
     cls: 'border-amber-300 bg-amber-50 text-amber-900',
     badgeVariant: 'warning',
   },
   no_teacher_speech: {
-    label: 'No teacher speech detected',
+    label: 'Teacher not detected',
     cls: 'border-brand-teaRose/70 bg-white text-ink-muted',
     badgeVariant: 'neutral',
   },
   verification_unavailable: {
     label: 'Voice verification unavailable',
+    cls: 'border-rose-200 bg-rose-50 text-brand-radicalRed',
+    badgeVariant: 'warning',
+  },
+  microphone_disconnected: {
+    label: 'Microphone disconnected',
+    cls: 'border-rose-200 bg-rose-50 text-brand-radicalRed',
+    badgeVariant: 'warning',
+  },
+  audio_processing_error: {
+    label: 'Audio processing error',
     cls: 'border-rose-200 bg-rose-50 text-brand-radicalRed',
     badgeVariant: 'warning',
   },
@@ -148,6 +171,18 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   const [manualOverrides, setManualOverrides] = useState<Record<string, LayoutTemplateKind>>({});
   const [boards, setBoards] = useState<BoardPage[]>([]);
   const [activeBoardIndex, setActiveBoardIndex] = useState(0);
+
+  const adaptiveScreen = useAdaptiveScreen(sessionId, canonical, (nextScreenState) => {
+    setCanonical((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, screen_state: nextScreenState };
+      broadcastToProjector(updated, Boolean(session?.layout_frozen), nextScreenState.active_board_index ?? activeBoardIndex, manualOverrides);
+      return updated;
+    });
+    if (typeof nextScreenState.active_board_index === 'number') {
+      setActiveBoardIndex(nextScreenState.active_board_index);
+    }
+  });
 
   // Live Teacher Voice Verification state
   const [voiceStatus, setVoiceStatus] = useState<VoiceVerificationState>('no_teacher_speech');
@@ -376,6 +411,30 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
         setCanonical(doc);
         broadcastToProjector(doc, Boolean(p.layout_frozen), nextBoard, nextOverrides);
       }
+    } else if (evt.event_type === 'voice_screen_command') {
+      const nextScreen = p.screen_state as ScreenOrchestrationState | undefined;
+      if (nextScreen) {
+        setCanonical((prev) => {
+          if (!prev) return prev;
+          const updated = { ...prev, screen_state: nextScreen };
+          broadcastToProjector(updated, Boolean(session?.layout_frozen), nextScreen.active_board_index ?? activeBoardIndex, manualOverrides);
+          return updated;
+        });
+        if (nextScreen.view_mode === 'overview' || nextScreen.show_complete_graph) {
+          setCenterTab('graph');
+        }
+        notify('info', 'Voice Screen Command', nextScreen.last_action_reason || String(p.action || 'Screen adapted'));
+      }
+    } else if (evt.event_type === 'screen_state_updated') {
+      const nextScreen = p.screen_state as ScreenOrchestrationState | undefined;
+      if (nextScreen) {
+        setCanonical((prev) => {
+          if (!prev) return prev;
+          const updated = { ...prev, screen_state: nextScreen };
+          broadcastToProjector(updated, Boolean(session?.layout_frozen), nextScreen.active_board_index ?? activeBoardIndex, manualOverrides);
+          return updated;
+        });
+      }
     } else if (evt.event_type === 'wireless_mic_status') {
       wirelessHost.setPairing((prev) =>
         prev ? ({ ...prev, ...(p as Partial<WirelessMicPairingState>) } as WirelessMicPairingState) : prev,
@@ -400,12 +459,16 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
           chunk.endSec,
           chunk.wavBlob,
         );
-        const vs = res.verification_status as VoiceVerificationState | undefined;
+        const spk = (res.speaker as Record<string, unknown> | undefined) || {};
+        const vsRaw = res.verification_status as VoiceVerificationState | undefined;
+        const vs: VoiceVerificationState | undefined =
+          vsRaw === 'unregistered_voice_ignored' && spk.speaker_label === 'uncertain'
+            ? 'uncertain_speaker'
+            : vsRaw;
         if (vs && VOICE_STATUS_META[vs]) {
           setVoiceStatus(vs);
         }
         if (res.ignored) {
-          const spk = (res.speaker as Record<string, unknown> | undefined) || {};
           const detail = String(spk.reason || 'Background/unregistered voice excluded from transcript.');
           setVoiceStatusDetail(detail);
           wirelessHost.pushVerificationToPhone(vs || 'unregistered_voice_ignored', detail);
@@ -416,7 +479,10 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
           updateStage('stt', 'warning', String(res.stt_message || 'Faster-Whisper not installed'));
         }
       } catch (err) {
-        updateStage('audio', 'warning', err instanceof Error ? err.message : 'Chunk upload failed');
+        const msg = err instanceof Error ? err.message : 'Chunk upload failed';
+        setVoiceStatus('audio_processing_error');
+        setVoiceStatusDetail(msg);
+        updateStage('audio', 'warning', msg);
       }
     },
     [session, wirelessHost],
@@ -863,6 +929,7 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
             <p className="text-ink-secondary line-clamp-2">{voiceStatusDetail}</p>
             {(voiceStatus === 'verification_unavailable' ||
               voiceStatus === 'unregistered_voice_ignored' ||
+              voiceStatus === 'uncertain_speaker' ||
               Boolean(session.manual_speaker_fallback)) && (
               <div className="pt-1 flex flex-wrap items-center gap-2">
                 <button
@@ -1042,6 +1109,78 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
             )}
           </div>
 
+          {/* PTAVO Adaptive Screen Controller Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-teaRose/60 bg-white/90 px-3 py-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-ink-muted mr-1">Control Mode:</span>
+              {(['automatic', 'voice', 'hybrid'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => adaptiveScreen.setMode(m)}
+                  className={`rounded-lg px-2 py-0.5 capitalize font-semibold transition-colors ${
+                    adaptiveScreen.screenState.mode === m
+                      ? 'bg-brand-roseGold text-white'
+                      : 'border border-brand-teaRose/60 bg-white text-ink-secondary hover:bg-brand-blush'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => adaptiveScreen.togglePause()}
+                className={`ml-1 rounded-lg border px-2 py-0.5 font-semibold ${
+                  adaptiveScreen.screenState.adaptation_paused
+                    ? 'border-amber-300 bg-amber-50 text-amber-900'
+                    : 'border-brand-teaRose/60 bg-white text-ink-secondary hover:bg-brand-blush'
+                }`}
+              >
+                {adaptiveScreen.screenState.adaptation_paused ? 'Resume Auto-Adapt' : 'Pause Auto-Adapt'}
+              </button>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => adaptiveScreen.setViewMode('overview')}
+                className={`rounded-lg border px-2 py-0.5 font-semibold ${
+                  adaptiveScreen.screenState.view_mode === 'overview'
+                    ? 'border-brand-roseGold bg-brand-blush text-brand-roseGold'
+                    : 'border-brand-teaRose/60 bg-white text-ink-secondary hover:bg-brand-blush'
+                }`}
+              >
+                Overview
+              </button>
+              <button
+                type="button"
+                onClick={() => adaptiveScreen.zoomOut()}
+                className="rounded-lg border border-brand-teaRose/60 bg-white p-1 text-ink-secondary hover:bg-brand-blush"
+                title="Zoom Out"
+              >
+                <ZoomOut className="h-3 w-3" />
+              </button>
+              <span className="px-1 font-mono text-[10px] text-ink-muted">
+                {Math.round((adaptiveScreen.screenState.zoom_level || 1) * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => adaptiveScreen.zoomIn()}
+                className="rounded-lg border border-brand-teaRose/60 bg-white p-1 text-ink-secondary hover:bg-brand-blush"
+                title="Zoom In"
+              >
+                <ZoomIn className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => adaptiveScreen.undo()}
+                className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose/60 bg-white px-2 py-0.5 font-semibold text-ink-secondary hover:bg-brand-blush"
+                title="Undo last screen adaptation"
+              >
+                <Undo2 className="h-3 w-3" /> Undo
+              </button>
+            </div>
+          </div>
+
           {centerTab === 'visuals' ? (
             <IDLEBoardComposer
               document={canonical}
@@ -1059,14 +1198,16 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
               graph={canonical?.concept_graph}
               activeConceptId={activeConceptId}
               maxVisibleNodes={10}
+              graphZoom={adaptiveScreen.screenState.zoom_level}
               onReviewRelationship={async (relId, st) => {
                 const updatedGraph = await api.reviewConceptRelationship(relId, { approval_status: st });
                 setCanonical((prev) => (prev ? { ...prev, concept_graph: updatedGraph } : prev));
                 notify('info', 'Relationship Updated', `Marked as ${st}`);
               }}
-              onChangeConceptState={async (cid, st) => {
+              onChangeConceptState={async (cid, st, tState) => {
                 const updatedGraph = await api.updateConceptNode(cid, {
                   coverage_state: st,
+                  ...(tState ? { teaching_state: tState } : {}),
                   is_teacher_confirmed: true,
                 });
                 setCanonical((prev) => (prev ? { ...prev, concept_graph: updatedGraph } : prev));

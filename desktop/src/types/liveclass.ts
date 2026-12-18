@@ -122,20 +122,35 @@ export interface ExamQuestionItem {
   created_at?: string;
 }
 
+export interface TextbookFigureRef {
+  id: string;
+  document_id: string;
+  page_number: number;
+  figure_label: string;
+  caption: string;
+  kind: 'figure' | 'table' | 'equation' | 'scanned_page';
+  image_url: string;
+}
+
 export interface ConceptNodeItem {
   id: string;
   subject_id: string;
   unit_id?: string | null;
   unit_title?: string;
   topic_id?: string | null;
+  parent_concept_id?: string | null;
   title: string;
   subtopic: string;
   description: string;
+  teacher_explanation?: string;
+  associated_viz_type?: string;
   keywords: string[];
   source_document_id?: string | null;
   textbook_source: string;
   textbook_page?: number | null;
+  textbook_figures?: TextbookFigureRef[];
   coverage_state: 'pending' | 'partial' | 'covered';
+  teaching_state?: 'PENDING' | 'INTRODUCED' | 'IN_PROGRESS' | 'PARTIALLY_COVERED' | 'COMPLETED' | 'NEEDS_REVIEW';
   confidence_score: number;
   is_teacher_confirmed: boolean;
   evidence_count: number;
@@ -143,6 +158,9 @@ export interface ConceptNodeItem {
   previous_year_questions: ExamQuestionItem[];
   ai_practice_questions: ExamQuestionItem[];
   order_index: number;
+  x?: number;
+  y?: number;
+  depth?: number;
 }
 
 export interface ConceptRelationshipItem {
@@ -163,9 +181,12 @@ export interface SubjectConceptGraph {
   session_id?: string | null;
   total_concepts: number;
   counts: { pending: number; partial: number; covered: number };
+  teaching_state_counts?: Record<string, number>;
   coverage_pct: number;
   nodes: ConceptNodeItem[];
   edges: ConceptRelationshipItem[];
+  layout_meta?: { width: number; height: number };
+  graph_metrics?: { node_count: number; edge_count: number; max_depth: number };
 }
 
 export interface ConceptAlignmentEvidenceItem {
@@ -197,6 +218,23 @@ export interface SubjectQuestionsResponse {
   ai_practice_questions: ExamQuestionItem[];
 }
 
+export interface ScreenOrchestrationState {
+  mode: 'automatic' | 'voice' | 'hybrid';
+  adaptation_paused: boolean;
+  layout_locked: boolean;
+  view_mode: 'overview' | 'detail' | 'comparison' | 'diagram' | 'textbook_figure';
+  zoom_level: number;
+  focused_concept_id?: string | null;
+  focused_concept_title?: string;
+  active_board_index?: number;
+  show_complete_graph: boolean;
+  show_textbook_figure: boolean;
+  collapsed_section_ids: string[];
+  last_action?: string;
+  last_action_reason?: string;
+  history?: Array<Record<string, unknown>>;
+}
+
 export interface CanonicalLectureDocument {
   session_id: string;
   metadata: {
@@ -224,7 +262,9 @@ export interface CanonicalLectureDocument {
   sections: CanonicalSection[];
   references: ReferenceItem[];
   concept_graph?: SubjectConceptGraph | null;
+  textbook_figures?: TextbookFigureRef[];
   pending_approvals_count?: number;
+  screen_state?: ScreenOrchestrationState;
 }
 
 export interface TopicItem {

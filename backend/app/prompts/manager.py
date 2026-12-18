@@ -25,7 +25,9 @@ SAFETY_AND_RESTRICTION_PROMPT = """STRICT RULES:
 5. Do not repeat content already generated in this lecture session.
 6. Do not treat uncertain speech or student background chatter as confirmed teacher instruction.
 7. Clearly distinguish textbook-verified facts (source_type='textbook_verified' or 'hybrid') from teacher explanation or general LLM knowledge.
-8. If no verified textbook reference is provided and general knowledge is disallowed, explicitly state that no verified reference was found."""
+8. If no verified textbook reference is provided and general knowledge is disallowed, explicitly state that no verified reference was found.
+9. ANTI-PREMATURE GENERATION RULE: Generate content ONLY for concepts and subtopics that the teacher has actually explained or explicitly introduced in the current transcript window or immediate rolling lecture context. NEVER dump upcoming syllabus subtopics (such as applications, challenges, advanced architectures, stemming, or lemmatization) when the teacher has only introduced the foundational definition.
+10. Separate supplementary textbook notes clearly from what the teacher personally stated."""
 
 OUTPUT_FORMATTING_PROMPT = """Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
 {
@@ -58,6 +60,9 @@ def build_lecture_generation_prompt(
     rag_hits: list[dict[str, Any]],
     detected_intent: str,
     allow_general_llm_fallback: bool,
+    rolling_context: str = "",
+    allowed_concepts: list[str] | None = None,
+    forbidden_upcoming_concepts: list[str] | None = None,
 ) -> tuple[str, str]:
     """Builds the separated (system_prompt, user_prompt) pair for structured lecture generation."""
     system_block = "\n\n".join(
@@ -72,6 +77,17 @@ def build_lecture_generation_prompt(
         f"Detected Pedagogical Intent: {detected_intent}",
         f"Previously Covered Board Titles (DO NOT REPEAT): {', '.join(previous_titles[-8:]) or 'None yet'}",
     ]
+    if allowed_concepts:
+        context_lines.append(
+            f"Concepts Actually Explained / Allowed in Scope: {', '.join(allowed_concepts[:10])}"
+        )
+    if forbidden_upcoming_concepts:
+        context_lines.append(
+            "DO NOT PREMATURELY GENERATE THESE UPCOMING SYLLABUS CONCEPTS (teacher has NOT taught them yet): "
+            + ", ".join(forbidden_upcoming_concepts[:16])
+        )
+    if rolling_context:
+        context_lines.append(f"Recent Rolling Lecture Flow: {rolling_context[:420]}")
 
     if rag_hits:
         rag_lines = ["VERIFIED TEXTBOOK PASSAGES (cite exact document_title and page_number):"]

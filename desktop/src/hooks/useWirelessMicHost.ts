@@ -79,7 +79,7 @@ export function useWirelessMicHost() {
           }
         }
         const pc = new RTCPeerConnection({
-          iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+          iceServers: [],
         });
         pc.ontrack = (ev) => {
           const st = ev.streams?.[0] || new MediaStream([ev.track]);

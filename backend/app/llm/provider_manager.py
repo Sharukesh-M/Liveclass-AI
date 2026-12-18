@@ -248,6 +248,11 @@ class UnifiedLLMManager:
             if data.get("source_type") not in ("textbook_verified", "hybrid"):
                 data["source_type"] = "hybrid"
 
+        # Coerce nullable list fields LLMs commonly emit as null
+        for list_field in ("definitions", "bullet_points", "examples"):
+            if data.get(list_field) is None:
+                data[list_field] = []
+
         # Sanitize optional nested blocks if partially malformed
         if isinstance(data.get("formula"), dict) and not data["formula"].get("latex"):
             data["formula"] = None
