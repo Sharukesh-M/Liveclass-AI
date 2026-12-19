@@ -58,6 +58,7 @@ const desktop = spawn(
   ['--prefix', path.join(rootDir, 'desktop'), 'run', 'dev'],
   {
     stdio: 'inherit',
+    shell: process.platform === 'win32',
     env: { ...process.env, LIVECLASS_EXTERNAL_BACKEND: '1' },
   },
 );
