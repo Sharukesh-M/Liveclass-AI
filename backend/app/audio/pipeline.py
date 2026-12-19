@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import threading
 import wave
 from dataclasses import dataclass
 from typing import Any
@@ -37,24 +38,30 @@ class AudioChunkMetrics:
 
 _SILERO_MODEL: Any = None
 _SILERO_TRIED: bool = False
+# Silero is stateful and NOT thread-safe; concurrent calls corrupt the heap on Windows (0xc0000374).
+_SILERO_LOCK = threading.Lock()
+# Silero is stateful and NOT thread-safe; concurrent calls corrupt the heap on Windows.
+
 
 
 def _get_silero_vad_model() -> Any:
     """Lazily loads Silero VAD when locally cached without forcing offline network hangs."""
     global _SILERO_MODEL, _SILERO_TRIED
-    if _SILERO_TRIED:
-        return _SILERO_MODEL
-    _SILERO_TRIED = True
-    try:
-        import os
-        if os.environ.get("PYTEST_CURRENT_TEST"):
-            return None
-        from silero_vad import load_silero_vad  # type: ignore
+    with _SILERO_LOCK:
+        if _SILERO_TRIED:
+            return _SILERO_MODEL
+        _SILERO_TRIED = True
+        try:
+            import os
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                return None
+            from silero_vad import load_silero_vad  # type: ignore
 
-        _SILERO_MODEL = load_silero_vad()
-    except Exception:
-        _SILERO_MODEL = None
-    return _SILERO_MODEL
+            _SILERO_MODEL = load_silero_vad()
+        except Exception:
+            _SILERO_MODEL = None
+        return _SILERO_MODEL
+   
 
 
 def _silero_speech_probability(samples: np.ndarray, sample_rate: int) -> float | None:
@@ -66,10 +73,13 @@ def _silero_speech_probability(samples: np.ndarray, sample_rate: int) -> float |
         probs: list[float] = []
         step = 512
         tensor_audio = torch.from_numpy(samples.astype(np.float32))
-        for start in range(0, len(samples) - win + 1, step):
-            chunk = tensor_audio[start : start + win]
-            p = float(model(chunk, 16000).item())
-            probs.append(p)
+        with _SILERO_LOCK, torch.inference_mode():
+            if hasattr(model, "reset_states"):
+                model.reset_states()
+            for start in range(0, len(samples) - win + 1, step):
+                chunk = tensor_audio[start : start + win]
+                p = float(model(chunk, 16000).item())
+                probs.append(p)
         if not probs:
             return None
         probs.sort(reverse=True)

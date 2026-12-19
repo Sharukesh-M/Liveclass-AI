@@ -377,8 +377,10 @@ async def process_lecture_audio_samples(
     Audio Input -> Noise Suppression & VAD -> Registered Teacher Verification
     -> Accepted Teacher Speech ONLY -> Faster-Whisper -> Lecture Intelligence -> SA-PCG.
     """
-    cleaned = suppress_noise(samples_16k, 16000, enabled=session.noise_suppression_enabled)
-    metrics = detect_voice_activity(cleaned, 16000)
+    cleaned = await asyncio.to_thread(
+        suppress_noise, samples_16k, 16000, enabled=session.noise_suppression_enabled
+    )
+    metrics = await asyncio.to_thread(detect_voice_activity, cleaned, 16000)
 
     async def _sync_phone_verification(status: str, detail: str, level: float | None = None) -> None:
         pid = getattr(session, "wireless_pairing_id", None)
