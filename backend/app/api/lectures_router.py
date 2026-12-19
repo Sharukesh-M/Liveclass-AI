@@ -253,6 +253,11 @@ async def update_lecture_state(
     if payload.get("status") == "completed":
         session.end_time = datetime.now().strftime("%H:%M")
 
+    if "active_board_index" in payload and payload["active_board_index"] is not None:
+        from app.ptavo.screen_controller import sync_board_index
+
+        sync_board_index(session.id, int(session.active_board_index or 0))
+
     db.commit()
     db.refresh(session)
     canonical = rebuild_canonical_document(db, session)
@@ -331,7 +336,11 @@ async def _maybe_handle_voice_screen_command(
         concepts=concepts_list,
         total_boards=board_count,
     )
-    if isinstance(new_state.get("active_board_index"), int) and new_state["active_board_index"] != session.active_board_index:
+    should_sync_board = bool(
+        (voice_text and new_state.get("last_action") == "next_topic")
+        or ("active_board_index" in payload and payload["active_board_index"] is not None)
+    )
+    if should_sync_board and isinstance(new_state.get("active_board_index"), int) and new_state["active_board_index"] != session.active_board_index:
         session.active_board_index = new_state["active_board_index"]
         db.commit()
     await ws_manager.emit(
@@ -967,7 +976,11 @@ async def update_lecture_screen_control(
     else:
         new_state = update_manual_screen_control(session_id, payload)
 
-    if isinstance(new_state.get("active_board_index"), int) and new_state["active_board_index"] != session.active_board_index:
+    should_sync_board = bool(
+        (voice_text and new_state.get("last_action") == "next_topic")
+        or ("active_board_index" in payload and payload["active_board_index"] is not None)
+    )
+    if should_sync_board and isinstance(new_state.get("active_board_index"), int) and new_state["active_board_index"] != session.active_board_index:
         session.active_board_index = new_state["active_board_index"]
         db.commit()
 

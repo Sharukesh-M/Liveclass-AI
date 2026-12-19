@@ -257,6 +257,7 @@ export interface CanonicalLectureDocument {
     visual_budget_max_cards?: number;
     active_board_index?: number;
     manual_layout_overrides?: Record<string, string>;
+    writing_speed_cps?: number;
   };
   topics_covered: string[];
   sections: CanonicalSection[];

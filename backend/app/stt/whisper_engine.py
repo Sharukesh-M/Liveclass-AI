@@ -83,6 +83,9 @@ class FasterWhisperEngine:
             segments, info = model.transcribe(
                 samples.astype(np.float32),
                 language=language if language and language != "auto" else None,
+                beam_size=1,
+                best_of=1,
+                condition_on_previous_text=False,
                 vad_filter=True,
                 initial_prompt=initial_prompt or "Academic university lecture with technical and mathematical terms.",
             )

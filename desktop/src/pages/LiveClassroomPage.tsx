@@ -11,8 +11,10 @@ import {
   Image as ImageIcon,
   Laptop,
   Lock,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   Monitor,
   Pause,
   Play,
@@ -54,6 +56,7 @@ import { api, getApiBaseUrl } from '@/services/api';
 import {
   collectDiagramPngsForDocument,
   downloadBlobFile,
+  downloadUrlFile,
   renderBoardToPng,
 } from '@/utils/visualizationExport';
 import type {
@@ -171,15 +174,20 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   const [manualOverrides, setManualOverrides] = useState<Record<string, LayoutTemplateKind>>({});
   const [boards, setBoards] = useState<BoardPage[]>([]);
   const [activeBoardIndex, setActiveBoardIndex] = useState(0);
+  const [boardExpanded, setBoardExpanded] = useState(false);
 
   const adaptiveScreen = useAdaptiveScreen(sessionId, canonical, (nextScreenState) => {
     setCanonical((prev) => {
       if (!prev) return prev;
       const updated = { ...prev, screen_state: nextScreenState };
-      broadcastToProjector(updated, Boolean(session?.layout_frozen), nextScreenState.active_board_index ?? activeBoardIndex, manualOverrides);
+      const targetIdx =
+        nextScreenState.last_action === 'next_topic' && typeof nextScreenState.active_board_index === 'number'
+          ? nextScreenState.active_board_index
+          : activeBoardIndexRef.current;
+      broadcastToProjector(updated, Boolean(session?.layout_frozen), targetIdx, manualOverridesRef.current);
       return updated;
     });
-    if (typeof nextScreenState.active_board_index === 'number') {
+    if (nextScreenState.last_action === 'next_topic' && typeof nextScreenState.active_board_index === 'number') {
       setActiveBoardIndex(nextScreenState.active_board_index);
     }
   });
@@ -220,6 +228,11 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   ]);
 
   const svgMapRef = useRef<Record<string, string>>({});
+  const centerPanelRef = useRef<HTMLElement>(null);
+  const prevBoardsCountRef = useRef<number>(0);
+  const lastManualBoardSwitchRef = useRef<{ idx: number; ts: number } | null>(null);
+  const canonicalRef = useRef(canonical);
+  canonicalRef.current = canonical;
   const activeBoardIndexRef = useRef(activeBoardIndex);
   activeBoardIndexRef.current = activeBoardIndex;
   const manualOverridesRef = useRef(manualOverrides);
@@ -401,11 +414,19 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
       notify('info', 'Concept Confirmation Requested', 'Medium/low-confidence concept match awaits teacher review.');
     } else if (evt.event_type === 'layout_updated') {
       const doc = p.canonical_document as CanonicalLectureDocument | undefined;
+      const recentSwitch =
+        lastManualBoardSwitchRef.current &&
+        Date.now() - lastManualBoardSwitchRef.current.ts < 4500;
       const nextBoard =
-        typeof p.active_board_index === 'number' ? p.active_board_index : activeBoardIndex;
+        !recentSwitch && typeof p.active_board_index === 'number'
+          ? p.active_board_index
+          : activeBoardIndexRef.current;
       const nextOverrides =
-        (p.manual_layout_overrides as Record<string, LayoutTemplateKind> | undefined) || manualOverrides;
-      if (typeof p.active_board_index === 'number') setActiveBoardIndex(p.active_board_index);
+        (p.manual_layout_overrides as Record<string, LayoutTemplateKind> | undefined) ||
+        manualOverridesRef.current;
+      if (!recentSwitch && typeof p.active_board_index === 'number') {
+        setActiveBoardIndex(p.active_board_index);
+      }
       if (p.manual_layout_overrides) setManualOverrides(nextOverrides);
       if (doc) {
         setCanonical(doc);
@@ -414,10 +435,17 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
     } else if (evt.event_type === 'voice_screen_command') {
       const nextScreen = p.screen_state as ScreenOrchestrationState | undefined;
       if (nextScreen) {
+        const targetIdx =
+          nextScreen.last_action === 'next_topic' && typeof nextScreen.active_board_index === 'number'
+            ? nextScreen.active_board_index
+            : activeBoardIndexRef.current;
+        if (nextScreen.last_action === 'next_topic' && typeof nextScreen.active_board_index === 'number') {
+          setActiveBoardIndex(nextScreen.active_board_index);
+        }
         setCanonical((prev) => {
           if (!prev) return prev;
           const updated = { ...prev, screen_state: nextScreen };
-          broadcastToProjector(updated, Boolean(session?.layout_frozen), nextScreen.active_board_index ?? activeBoardIndex, manualOverrides);
+          broadcastToProjector(updated, Boolean(session?.layout_frozen), targetIdx, manualOverridesRef.current);
           return updated;
         });
         if (nextScreen.view_mode === 'overview' || nextScreen.show_complete_graph) {
@@ -428,10 +456,17 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
     } else if (evt.event_type === 'screen_state_updated') {
       const nextScreen = p.screen_state as ScreenOrchestrationState | undefined;
       if (nextScreen) {
+        const targetIdx =
+          nextScreen.last_action === 'next_topic' && typeof nextScreen.active_board_index === 'number'
+            ? nextScreen.active_board_index
+            : activeBoardIndexRef.current;
+        if (nextScreen.last_action === 'next_topic' && typeof nextScreen.active_board_index === 'number') {
+          setActiveBoardIndex(nextScreen.active_board_index);
+        }
         setCanonical((prev) => {
           if (!prev) return prev;
           const updated = { ...prev, screen_state: nextScreen };
-          broadcastToProjector(updated, Boolean(session?.layout_frozen), nextScreen.active_board_index ?? activeBoardIndex, manualOverrides);
+          broadcastToProjector(updated, Boolean(session?.layout_frozen), targetIdx, manualOverridesRef.current);
           return updated;
         });
       }
@@ -493,10 +528,18 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   useEffect(() => {
     if (!session || session.audio_source_mode !== 'wireless_phone') return;
     if (wirelessHost.remoteStream && recorder.startFromStream) {
+      const nextIdx = transcripts.reduce((m, t) => Math.max(m, (t.chunk_index ?? 0) + 1), 0);
+      const nextStart = transcripts.reduce((m, t) => Math.max(m, Math.round(t.end_sec ?? 0)), elapsedSec);
       recorder
         .startFromStream(wirelessHost.remoteStream, handleIncomingAudioChunk, {
-          chunkDurationSec: 10,
-          overlapSec: 2,
+          chunkDurationSec: 5,
+          overlapSec: 1,
+          initialChunkIndex: nextIdx,
+          initialElapsedSec: nextStart,
+          onStreamEnded: (msg) => {
+            setVoiceStatus('microphone_disconnected');
+            setVoiceStatusDetail(msg);
+          },
         })
         .catch(() => {});
     } else if (!wirelessHost.remoteStream && recorder.recording) {
@@ -555,22 +598,42 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
         return;
       }
       try {
+        const nextIdx = transcripts.reduce((m, t) => Math.max(m, (t.chunk_index ?? 0) + 1), 0);
+        const nextStart = transcripts.reduce((m, t) => Math.max(m, Math.round(t.end_sec ?? 0)), elapsedSec);
         await recorder.startFromStream(wirelessHost.remoteStream, handleIncomingAudioChunk, {
-          chunkDurationSec: 10,
-          overlapSec: 2,
+          chunkDurationSec: 5,
+          overlapSec: 1,
+          initialChunkIndex: nextIdx,
+          initialElapsedSec: nextStart,
+          onStreamEnded: (msg) => {
+            setVoiceStatus('microphone_disconnected');
+            setVoiceStatusDetail(msg);
+          },
         });
-        notify('success', 'Phone Audio Capture Active', 'Streaming 10s overlapping windows from Android phone.');
+        notify('success', 'Phone Audio Capture Active', 'Streaming 5s overlapping windows from Android phone.');
       } catch (err) {
         notify('error', 'Phone Audio Unavailable', err instanceof Error ? err.message : '');
       }
       return;
     }
     try {
+      const nextIdx = transcripts.reduce((m, t) => Math.max(m, (t.chunk_index ?? 0) + 1), 0);
+      const nextStart = transcripts.reduce((m, t) => Math.max(m, Math.round(t.end_sec ?? 0)), elapsedSec);
       await recorder.start(
         handleIncomingAudioChunk,
-        { chunkDurationSec: 10, overlapSec: 2, deviceId: session.audio_device_id },
+        {
+          chunkDurationSec: 5,
+          overlapSec: 1,
+          deviceId: session.audio_device_id,
+          initialChunkIndex: nextIdx,
+          initialElapsedSec: nextStart,
+          onStreamEnded: (msg) => {
+            setVoiceStatus('microphone_disconnected');
+            setVoiceStatusDetail(msg);
+          },
+        },
       );
-      notify('success', 'Microphone Capture Active', 'Streaming 10s overlapping audio windows.');
+      notify('success', 'Microphone Capture Active', 'Streaming 5s overlapping audio windows.');
     } catch (err) {
       notify('error', 'Microphone Unavailable', err instanceof Error ? err.message : '');
     }
@@ -616,15 +679,53 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   };
 
   const handleBoardSwitch = async (nextIdx: number) => {
-    setActiveBoardIndex(nextIdx);
-    broadcastToProjector(canonical, Boolean(session?.layout_frozen), nextIdx, manualOverrides);
+    const clamped = boards.length > 0 ? Math.max(0, Math.min(nextIdx, boards.length - 1)) : Math.max(0, nextIdx);
+    lastManualBoardSwitchRef.current = { idx: clamped, ts: Date.now() };
+    activeBoardIndexRef.current = clamped;
+    setCenterTab('visuals');
+    setActiveBoardIndex(clamped);
+    setSession((prev) => (prev ? { ...prev, active_board_index: clamped } : prev));
+    setCanonical((prev) =>
+      prev && prev.screen_state
+        ? { ...prev, screen_state: { ...prev.screen_state, active_board_index: clamped } }
+        : prev,
+    );
+    centerPanelRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
+    broadcastToProjector(canonicalRef.current, Boolean(session?.layout_frozen), clamped, manualOverridesRef.current);
     if (!session) return;
     try {
-      await api.updateLectureState(session.id, { active_board_index: nextIdx });
+      await api.updateLectureState(session.id, { active_board_index: clamped });
     } catch {
       // Keep smooth local + projector switching even if transient network update lags
     }
   };
+
+  const handleBoardsChange = useCallback(
+    (nextBoards: BoardPage[]) => {
+      const prevCount = prevBoardsCountRef.current;
+      prevBoardsCountRef.current = nextBoards.length;
+      setBoards(nextBoards);
+      if (nextBoards.length === 0) return;
+
+      // Auto-follow newest board if teacher was on the previous latest board and layout isn't frozen
+      if (
+        prevCount > 0 &&
+        nextBoards.length > prevCount &&
+        !session?.layout_frozen &&
+        activeBoardIndexRef.current >= prevCount - 1
+      ) {
+        const latestIdx = nextBoards.length - 1;
+        activeBoardIndexRef.current = latestIdx;
+        setActiveBoardIndex(latestIdx);
+        broadcastToProjector(canonicalRef.current, false, latestIdx, manualOverridesRef.current);
+      } else if (activeBoardIndexRef.current >= nextBoards.length) {
+        const capped = nextBoards.length - 1;
+        activeBoardIndexRef.current = capped;
+        setActiveBoardIndex(capped);
+      }
+    },
+    [session?.layout_frozen, broadcastToProjector],
+  );
 
   const handleToggleManualSpeakerFallback = async () => {
     if (!session) return;
@@ -682,7 +783,7 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
         diagram_pngs: diagramPngs,
       });
       notify('success', 'Visualizations PDF Ready', `${pdf.title} (${pdf.page_count} landscape pages)`);
-      window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+      await downloadUrlFile(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, `${pdf.title || 'Visualizations'}.pdf`);
     } catch (err) {
       notify('error', 'Visualizations Export Failed', err instanceof Error ? err.message : '');
     } finally {
@@ -719,7 +820,7 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
       const pdf = await api.generateLecturePdf(session.id, pngs);
       notify('success', 'Academic PDF Generated', `${pdf.title} (${pdf.page_count} pages)`);
       if (openInViewer) {
-        window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+        await downloadUrlFile(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, `${pdf.title || 'Lecture_Notes'}.pdf`);
       }
     } catch (err) {
       notify('error', 'PDF Generation Failed', err instanceof Error ? err.message : '');
@@ -841,9 +942,16 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
       </div>
 
       {/* Main 3-Panel Classroom Workspace */}
-      <div className="grid flex-1 min-h-0 grid-cols-1 gap-4 xl:grid-cols-12">
+      <div
+        className={`grid flex-1 min-h-0 grid-cols-1 gap-4 ${
+          boardExpanded
+            ? 'xl:grid-cols-1'
+            : 'xl:grid-cols-[290px_minmax(0,1fr)_265px]'
+        }`}
+      >
         {/* LEFT PANEL — LIVE TRANSCRIPTION */}
-        <section className="flex flex-col rounded-2xl border border-brand-teaRose/70 bg-white shadow-card xl:col-span-3 min-h-[420px] max-h-[68vh]">
+        {!boardExpanded && (
+        <section className="flex flex-col rounded-2xl border border-brand-teaRose/70 bg-white shadow-card min-h-[420px] max-h-[80vh]">
           <div className="flex items-center justify-between border-b border-brand-teaRose/50 px-4 py-3">
             <h3 className="font-display text-sm font-bold text-ink-primary">Live Transcription</h3>
             <button
@@ -1071,9 +1179,13 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
             </SecondaryButton>
           </form>
         </section>
+        )}
 
         {/* CENTRE PANEL — CONCEPT INTELLIGENCE & ADAPTIVE VISUALIZATION */}
-        <section className="flex flex-col rounded-2xl border border-brand-teaRose/70 bg-brand-blush/25 p-5 shadow-card xl:col-span-6 overflow-y-auto max-h-[68vh] space-y-4">
+        <section
+          ref={centerPanelRef}
+          className="flex flex-col rounded-2xl border border-brand-teaRose/70 bg-brand-blush/25 p-5 shadow-card overflow-y-auto min-h-[70vh] max-h-[82vh] space-y-4"
+        >
           {/* Switcher between Adaptive Visuals (IDLE) and SA-PCG Concept Graph */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex rounded-xl border border-brand-teaRose bg-white p-1 text-xs">
@@ -1102,11 +1214,22 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
               </button>
             </div>
 
-            {alignments.some((a) => a.approval_status === 'pending_confirmation') && (
-              <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 border border-amber-200">
-                {alignments.filter((a) => a.approval_status === 'pending_confirmation').length} Pending Teacher Review
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {alignments.some((a) => a.approval_status === 'pending_confirmation') && (
+                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 border border-amber-200">
+                  {alignments.filter((a) => a.approval_status === 'pending_confirmation').length} Pending Teacher Review
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setBoardExpanded((e) => !e)}
+                className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose bg-white px-2.5 py-1 text-[11px] font-semibold text-ink-secondary hover:bg-brand-blush"
+                title={boardExpanded ? 'Show Transcript & Pipeline Sidebars' : 'Expand Digital Board Full Width'}
+              >
+                {boardExpanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                {boardExpanded ? 'Show Sidebars' : 'Expand Board'}
+              </button>
+            </div>
           </div>
 
           {/* PTAVO Adaptive Screen Controller Bar */}
@@ -1190,7 +1313,7 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
               onActiveBoardChange={(idx) => {
                 handleBoardSwitch(idx);
               }}
-              onBoardsChange={setBoards}
+              onBoardsChange={handleBoardsChange}
               onSvgRendered={onSvgRendered}
             />
           ) : (
@@ -1388,7 +1511,8 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
         </section>
 
         {/* RIGHT PANEL — AI PROCESSING PIPELINE */}
-        <section className="flex flex-col rounded-2xl border border-brand-teaRose/70 bg-white p-4 shadow-card xl:col-span-3 max-h-[68vh] overflow-y-auto space-y-4">
+        {!boardExpanded && (
+        <section className="flex flex-col rounded-2xl border border-brand-teaRose/70 bg-white p-4 shadow-card max-h-[80vh] overflow-y-auto space-y-4">
           <div>
             <h3 className="font-display text-sm font-bold text-ink-primary">AI Processing Pipeline</h3>
             <p className="text-xs text-ink-muted mt-0.5">Real-time classroom orchestration status</p>
@@ -1465,6 +1589,7 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
               </div>
             )}
         </section>
+        )}
       </div>
 
       {/* Bottom Control Bar */}

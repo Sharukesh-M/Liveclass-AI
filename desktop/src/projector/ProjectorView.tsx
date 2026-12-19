@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLectureSocket } from '@/hooks/useLectureSocket';
 import type { LayoutTemplateKind } from '@/layouts/idle/engine';
 import { IDLEBoardComposer } from '@/layouts/idle/IDLEBoardComposer';
@@ -26,6 +26,7 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
   const [layoutFrozen, setLayoutFrozen] = useState(false);
   const [activeBoardIndex, setActiveBoardIndex] = useState<number | undefined>(undefined);
   const [manualOverrides, setManualOverrides] = useState<Record<string, LayoutTemplateKind>>({});
+  const lastLocalSwitchRef = useRef<number>(0);
 
   useEffect(() => {
     if (initialSessionId) {
@@ -60,7 +61,10 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
       const res = await api.getLectureDetail(sid);
       setDocument(res.canonical_document);
       setLayoutFrozen(res.session.layout_frozen);
-      if (typeof res.session.active_board_index === 'number') {
+      if (
+        typeof res.session.active_board_index === 'number' &&
+        Date.now() - lastLocalSwitchRef.current > 4500
+      ) {
         setActiveBoardIndex(res.session.active_board_index);
       }
       if (res.session.manual_layout_overrides) {
@@ -113,7 +117,7 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
       const nextScreen = evt.payload?.screen_state as ScreenOrchestrationState | undefined;
       if (nextScreen) {
         setDocument((prev) => (prev ? { ...prev, screen_state: nextScreen } : prev));
-        if (typeof nextScreen.active_board_index === 'number') {
+        if (nextScreen.last_action === 'next_topic' && typeof nextScreen.active_board_index === 'number') {
           setActiveBoardIndex(nextScreen.active_board_index);
         }
       }
@@ -126,8 +130,8 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
   const projectorZoom = Math.max(0.85, Math.min(1.25, Number(screenState?.zoom_level || 1.0)));
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-white via-white to-brand-blush/40 px-8 py-7 text-ink-primary">
-      <div className="mx-auto max-w-6xl">
+    <div className="min-h-screen bg-gradient-to-b from-white via-white to-brand-blush/40 px-6 py-5 text-ink-primary">
+      <div className="mx-auto max-w-[1440px]">
         {/* Clean Minimal Projector Masthead */}
         <div className="mb-6 flex items-center justify-between border-b border-brand-teaRose/50 pb-3 text-xs text-ink-muted">
           <div className="flex items-center gap-2">
@@ -160,7 +164,13 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
             layoutFrozen={layoutFrozen}
             activeBoardIndex={activeBoardIndex}
             manualOverrides={manualOverrides}
-            onActiveBoardChange={(idx) => setActiveBoardIndex(idx)}
+            onActiveBoardChange={(idx) => {
+              lastLocalSwitchRef.current = Date.now();
+              setActiveBoardIndex(idx);
+              if (sessionId) {
+                void api.updateLectureState(sessionId, { active_board_index: idx }).catch(() => {});
+              }
+            }}
           />
 
           {screenState?.show_textbook_figure && (document?.textbook_figures?.length || 0) > 0 && (

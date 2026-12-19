@@ -87,7 +87,7 @@ def should_trigger_generation(session_id: str, new_text: str) -> tuple[bool, str
     intent = detect_pedagogical_intent(joined)
     has_strong_cue = intent in ("definition", "formula", "comparison", "process", "architecture", "summary")
 
-    if word_count >= 22 or (word_count >= 12 and has_strong_cue):
+    if word_count >= 14 or (word_count >= 8 and has_strong_cue):
         session_cache.set_json(buf_key, [], ttl_sec=7200)
         return True, joined
     return False, joined
@@ -191,6 +191,7 @@ def rebuild_canonical_document(db: Session, session: LectureSession) -> dict[str
             "visual_budget_max_cards": session.visual_budget_max_cards,
             "active_board_index": int(getattr(session, "active_board_index", 0) or 0),
             "manual_layout_overrides": getattr(session, "manual_layout_overrides", {}) or {},
+            "writing_speed_cps": float(session_cache.get_json(f"session:{session.id}:writing_speed_cps", default=16.0) or 16.0),
         },
         "topics_covered": topics_list,
         "sections": sections,
@@ -550,6 +551,8 @@ async def process_transcript_window(
                 prev.concept_id == primary_concept_id
                 and prev.content_type == validated.content_type
                 and validated.content_type in ("definition", "explanation")
+                and len(prev.bullet_points or []) < 5
+                and len(prev.explanation or "") < 260
             ):
                 matching_existing = prev
                 break

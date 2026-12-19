@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/DesignSystem';
 import { useToast } from '@/components/ui/ToastContext';
 import { api, getApiBaseUrl } from '@/services/api';
+import { downloadUrlFile } from '@/utils/visualizationExport';
 
 interface PdfDocItem {
   id: string;
@@ -82,7 +83,10 @@ export const GeneratedDocumentsPage: React.FC = () => {
                 date={doc.created_at}
                 onPreview={() => setPreviewDoc(doc)}
                 onDownload={() =>
-                  window.open(`${getApiBaseUrl()}/api/documents/pdfs/${doc.id}/file`, '_blank')
+                  void downloadUrlFile(
+                    `${getApiBaseUrl()}/api/documents/pdfs/${doc.id}/file`,
+                    `${doc.title || 'document'}.pdf`,
+                  )
                 }
                 onDelete={() => setDeleteTarget(doc)}
               />
@@ -104,7 +108,10 @@ export const GeneratedDocumentsPage: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <SecondaryButton
                       onClick={() =>
-                        window.open(`${getApiBaseUrl()}/api/documents/pdfs/${previewDoc.id}/file`, '_blank')
+                        void downloadUrlFile(
+                          `${getApiBaseUrl()}/api/documents/pdfs/${previewDoc.id}/file`,
+                          `${previewDoc.title || 'document'}.pdf`,
+                        )
                       }
                       className="text-xs py-1.5"
                     >

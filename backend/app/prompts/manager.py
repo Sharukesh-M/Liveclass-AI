@@ -21,13 +21,14 @@ SAFETY_AND_RESTRICTION_PROMPT = """STRICT RULES:
 1. Do not invent textbook citations or page numbers.
 2. Do not fabricate mathematical formulas or derivations.
 3. Do not alter mathematical notation or symbols without justification.
-4. Do not create unrelated diagrams; only include a visualization when the concept genuinely warrants one.
+4. Include `visualization` (`visualization.code`) ONLY when the concept genuinely involves a process flow, hardware/system architecture, layered protocol stack (e.g., OSI), document/tree structure (e.g., HTML nesting), or multi-concept relationships. Leave `visualization: null` for pure definitions, simple comparisons (use `comparison_data`), and formulas (use `formula`).
 5. Do not repeat content already generated in this lecture session.
 6. Do not treat uncertain speech or student background chatter as confirmed teacher instruction.
 7. Clearly distinguish textbook-verified facts (source_type='textbook_verified' or 'hybrid') from teacher explanation or general LLM knowledge.
 8. If no verified textbook reference is provided and general knowledge is disallowed, explicitly state that no verified reference was found.
 9. ANTI-PREMATURE GENERATION RULE: Generate content ONLY for concepts and subtopics that the teacher has actually explained or explicitly introduced in the current transcript window or immediate rolling lecture context. NEVER dump upcoming syllabus subtopics (such as applications, challenges, advanced architectures, stemming, or lemmatization) when the teacher has only introduced the foundational definition.
-10. Separate supplementary textbook notes clearly from what the teacher personally stated."""
+10. Separate supplementary textbook notes clearly from what the teacher personally stated.
+11. CHALKBOARD BREVITY RULE: Write ONLY compact blackboard-style notes for what the teacher JUST explained — never fill an entire slide with an essay for a brief concept. Keep 'explanation' concise (1-2 short sentences, <= 28 words) and 'bullet_points' to at most 2-3 short phrases (<= 10 words each). Leave unused fields empty or null unless explicitly taught right now."""
 
 OUTPUT_FORMATTING_PROMPT = """Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
 {
@@ -47,7 +48,7 @@ OUTPUT_FORMATTING_PROMPT = """Return ONLY valid JSON matching this exact schema 
   "confidence": 0.88,
   "layout_hint": "auto"
 }
-Omit or set null for formula, visualization, and comparison_data unless truly relevant."""
+Omit or set null for formula, comparison_data, and visualization unless the taught content genuinely warrants them (e.g., `comparison_data` for comparisons, `formula` for equations, `visualization` for architectures/flows/hierarchies)."""
 
 
 def build_lecture_generation_prompt(
@@ -115,7 +116,7 @@ def build_lecture_generation_prompt(
             "LECTURE CONTEXT:\n" + "\n".join(context_lines),
             rag_block,
             f"VERIFIED TEACHER TRANSCRIPT WINDOW:\n{transcript_window.strip()}",
-            "TASK:\nSynthesize this lecture segment into one cohesive, non-repetitive structured board block.\n"
+            "TASK:\nSynthesize ONLY what was newly taught in this segment into one concise, chalkboard-style progressive note block (avoid essays or filling whole slides prematurely).\n"
             + OUTPUT_FORMATTING_PROMPT,
         ]
     )

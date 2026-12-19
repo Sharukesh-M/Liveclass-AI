@@ -68,19 +68,27 @@ export function useWavRecorder() {
   const streamRef = useRef<MediaStream | null>(null);
   const ownsTracksRef = useRef(true);
   const ctxRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const procRef = useRef<ScriptProcessorNode | null>(null);
+  const watchdogRef = useRef<number | null>(null);
   const sampleBufRef = useRef<number[]>([]);
   const chunkIndexRef = useRef(0);
   const elapsedSecRef = useRef(0);
   const pausedRef = useRef(false);
 
   const stop = useCallback(() => {
+    if (watchdogRef.current !== null) {
+      window.clearInterval(watchdogRef.current);
+      watchdogRef.current = null;
+    }
     procRef.current?.disconnect();
+    sourceRef.current?.disconnect();
     ctxRef.current?.close().catch(() => {});
     if (ownsTracksRef.current) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
     }
     procRef.current = null;
+    sourceRef.current = null;
     ctxRef.current = null;
     streamRef.current = null;
     ownsTracksRef.current = true;
@@ -104,10 +112,22 @@ export function useWavRecorder() {
     async (
       stream: MediaStream,
       onChunk: (chunk: ChunkPayload) => void,
-      options?: { chunkDurationSec?: number; overlapSec?: number; ownsTracks?: boolean },
+      options?: {
+        chunkDurationSec?: number;
+        overlapSec?: number;
+        ownsTracks?: boolean;
+        initialChunkIndex?: number;
+        initialElapsedSec?: number;
+        onStreamEnded?: (reason: string) => void;
+      },
     ) => {
       // Ensure any prior local/remote mic capture stops so two inputs are never mixed accidentally
+      if (watchdogRef.current !== null) {
+        window.clearInterval(watchdogRef.current);
+        watchdogRef.current = null;
+      }
       procRef.current?.disconnect();
+      sourceRef.current?.disconnect();
       ctxRef.current?.close().catch(() => {});
       if (ownsTracksRef.current) {
         streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -120,12 +140,18 @@ export function useWavRecorder() {
       const stepSamples = stepSec * 16000;
 
       const ctx = new AudioContext();
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
       const source = ctx.createMediaStreamSource(stream);
       const processor = ctx.createScriptProcessor(4096, 1, 1);
+      // Connect through zero-gain node so Electron keeps onaudioprocess active with zero speaker feedback
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
 
       sampleBufRef.current = [];
-      chunkIndexRef.current = 0;
-      elapsedSecRef.current = 0;
+      chunkIndexRef.current = Math.max(0, options?.initialChunkIndex ?? chunkIndexRef.current);
+      elapsedSecRef.current = Math.max(0, options?.initialElapsedSec ?? elapsedSecRef.current);
       pausedRef.current = false;
 
       processor.onaudioprocess = (ev) => {
@@ -160,10 +186,26 @@ export function useWavRecorder() {
       };
 
       source.connect(processor);
-      processor.connect(ctx.destination);
+      processor.connect(silentGain);
+      silentGain.connect(ctx.destination);
+
+      stream.getAudioTracks().forEach((track) => {
+        track.onended = () => {
+          setError('Microphone stream ended.');
+          options?.onStreamEnded?.('Microphone stream ended — click Start Mic to resume.');
+        };
+      });
+
+      watchdogRef.current = window.setInterval(() => {
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+      }, 1000);
+
       streamRef.current = stream;
       ownsTracksRef.current = options?.ownsTracks ?? true;
       ctxRef.current = ctx;
+      sourceRef.current = source;
       procRef.current = processor;
       setRecording(true);
       setPaused(false);
@@ -174,7 +216,14 @@ export function useWavRecorder() {
   const start = useCallback(
     async (
       onChunk: (chunk: ChunkPayload) => void,
-      options?: { chunkDurationSec?: number; overlapSec?: number; deviceId?: string },
+      options?: {
+        chunkDurationSec?: number;
+        overlapSec?: number;
+        deviceId?: string;
+        initialChunkIndex?: number;
+        initialElapsedSec?: number;
+        onStreamEnded?: (reason: string) => void;
+      },
     ) => {
       setError(null);
       try {
@@ -198,7 +247,13 @@ export function useWavRecorder() {
     async (
       remoteStream: MediaStream,
       onChunk: (chunk: ChunkPayload) => void,
-      options?: { chunkDurationSec?: number; overlapSec?: number },
+      options?: {
+        chunkDurationSec?: number;
+        overlapSec?: number;
+        initialChunkIndex?: number;
+        initialElapsedSec?: number;
+        onStreamEnded?: (reason: string) => void;
+      },
     ) => {
       setError(null);
       try {

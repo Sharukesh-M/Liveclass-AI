@@ -2,8 +2,12 @@ import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '@/components/layout/Sidebar';
+import { LivePenWriter } from '@/components/visuals/LivePenWriter';
+import { DrawingExplanationCanvas } from '@/components/visuals/DrawingExplanationCanvas';
+import { BlackboardScene } from '@/components/blackboard/BlackboardScene';
 import { DynamicConceptGraph } from '@/components/visuals/DynamicConceptGraph';
-import type { SubjectConceptGraph } from '@/types/liveclass';
+import { composeBoardPages } from '@/layouts/idle/engine';
+import type { CanonicalLectureDocument, CanonicalSection, SubjectConceptGraph } from '@/types/liveclass';
 
 describe('PTAVO Frontend Components', () => {
   it('renders 6-state DynamicConceptGraph nodes cleanly and allows focus selection', () => {
@@ -121,5 +125,123 @@ describe('PTAVO Frontend Components', () => {
 
     fireEvent.click(screen.getByText('Live Classroom'));
     expect(onNavigate).toHaveBeenCalledWith('live-classroom');
+  });
+
+  it('packs small related concepts onto one board and renders LivePenWriter handwritten strokes', () => {
+    const mkSec = (id: string, topic: string, title: string): CanonicalSection => ({
+      id,
+      order_index: 0,
+      topic,
+      subtopic: '',
+      title,
+      content_type: 'explanation',
+      priority: 7,
+      explanation: 'Short concise chalkboard note.',
+      definitions: [],
+      bullet_points: ['Key point A'],
+      examples: [],
+      formula: null,
+      visualization: null,
+      comparison_data: null,
+      references: [],
+      source_type: 'teacher_explanation',
+      confidence: 0.9,
+      timestamp: 10,
+      layout_hint: 'auto',
+    });
+
+    const pages = composeBoardPages(
+      [mkSec('s1', 'Web Technology', 'HTML Basics'), mkSec('s2', 'Web Technology', 'Static vs Dynamic')],
+      1280,
+    );
+    expect(pages.length).toBe(1);
+    expect(pages[0].sections.length).toBe(2);
+
+    render(<LivePenWriter text="HTTP is a web protocol." active speedCps={18} handwritten />);
+    expect(screen.getByText(/HTTP is a web protocol\./)).toBeTruthy();
+
+    // Verify DrawingExplanationCanvas renders sketch + explanation when visualization is absent
+    const htmlSec = mkSec('s3', 'Web Technology', 'URL Structure');
+    htmlSec.explanation = 'A URL specifies protocol, domain host, and resource path.';
+    htmlSec.bullet_points = ['HTTP protocol scheme', 'Domain hostname', 'Resource path'];
+    render(<DrawingExplanationCanvas section={htmlSec} active speedCps={18} />);
+    expect(screen.getByTestId('drawing-explanation-canvas')).toBeTruthy();
+    expect(screen.getByText('Drawing Explanation')).toBeTruthy();
+    expect(screen.getByText(/Anchor concept drawn: "URL Structure"/i)).toBeTruthy();
+  });
+
+  it('renders Teacher-Style Blackboard with pink headings, yellow clouds, numbered steps, and chalk diagram', () => {
+    const bsSec: CanonicalSection = {
+      id: 'bs-1',
+      order_index: 0,
+      topic: 'Binary Search',
+      subtopic: 'Divide and Conquer',
+      title: 'Binary Search',
+      content_type: 'process',
+      priority: 9,
+      explanation: 'Works on a sorted array by dividing the search range in half.',
+      definitions: [{ term: 'Binary Search', definition: 'Searching algorithm on a sorted array.' }],
+      bullet_points: [
+        'Compare the middle element',
+        'If target is smaller search left half',
+        'If target is larger search right half',
+      ],
+      examples: [
+        {
+          problem: 'Array: [1, 3, 5, 7, 9], Target = 7 (mid = 5)',
+          steps: ['Target (7) > 5 -> Search Right Half'],
+          final_answer: 'Found !',
+        },
+      ],
+      formula: {
+        latex: 'O(\\log n)',
+        explanation: 'Time complexity halves the search interval per comparison.',
+        variables: [{ symbol: 'n', meaning: 'Number of elements' }],
+        derivation_steps: [],
+      },
+      visualization: null,
+      comparison_data: null,
+      references: [],
+      source_type: 'teacher_explanation',
+      confidence: 0.94,
+      timestamp: 40,
+      layout_hint: 'auto',
+    };
+
+    const doc: CanonicalLectureDocument = {
+      session_id: 'bs-sess',
+      metadata: {
+        title: 'Algorithms Lecture',
+        institution_name: 'Inst',
+        department: 'CSE',
+        class_year: 'Year 2',
+        subject_name: 'Data Structures',
+        subject_code: 'CS202',
+        unit_title: 'Unit 3',
+        chapter: 'Searching',
+        teacher_name: 'Prof. Kumar',
+        lecture_date: '2026-12-19',
+        start_time: '09:00',
+        end_time: '',
+        actual_duration_sec: 120,
+        language: 'en',
+        status: 'live',
+      },
+      topics_covered: ['Binary Search'],
+      references: [],
+      sections: [bsSec],
+    };
+
+    const pages = composeBoardPages([bsSec], 1280);
+    const onSvg = vi.fn();
+    render(<BlackboardScene document={doc} page={pages[0]} isLiveBoard onSvgRendered={onSvg} />);
+
+    expect(screen.getByTestId('teacher-blackboard-scene')).toBeTruthy();
+    expect(screen.getByText('Definition :')).toBeTruthy();
+    expect(screen.getByText('Steps :')).toBeTruthy();
+    expect(screen.getByText('Example :')).toBeTruthy();
+    expect(screen.getByText('Found !')).toBeTruthy();
+    expect(screen.getByRole('img', { name: /Chalk visual diagram for Binary Search/i })).toBeTruthy();
+    expect(onSvg).toHaveBeenCalled();
   });
 });

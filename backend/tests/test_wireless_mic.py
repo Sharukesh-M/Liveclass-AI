@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import socket
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,7 +17,7 @@ from app.database.session import reset_engine
 from app.llm.provider_manager import LLMCallResult
 from app.main import app
 from app.stt.whisper_engine import STTResult
-from app.wireless_mic.gateway import build_mobile_gateway_app
+from app.wireless_mic.gateway import WirelessMicGatewayRunner, build_mobile_gateway_app
 from app.wireless_mic.manager import wireless_mic_manager
 from app.wireless_mic.tls import ensure_lan_tls_cert
 
@@ -55,6 +57,28 @@ def test_tls_cert_generation_and_isolated_lan_gateway(tmp_path: Path):
 def test_wireless_phone_pairing_webrtc_signaling_and_teacher_gate(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "storage"))
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'test_wmic.db'}")
+    get_settings.cache_clear()
+
+
+def test_gateway_degrades_gracefully_when_port_already_in_use(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "storage"))
+    # Bind an ephemeral port first so gateway startup hits address-in-use SystemExit(3)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("0.0.0.0", 0))
+        occupied.listen(1)
+        busy_port = occupied.getsockname()[1]
+        monkeypatch.setenv("WIRELESS_MIC_PORT", str(busy_port))
+        get_settings.cache_clear()
+
+        async def _exercise():
+            runner = WirelessMicGatewayRunner()
+            await runner.start()
+            assert wireless_mic_manager.gateway_active is False
+            assert wireless_mic_manager.gateway_error != ""
+            await runner.stop()
+
+        asyncio.run(_exercise())
+
     get_settings.cache_clear()
     reset_engine()
     wireless_mic_manager._sessions.clear()
@@ -249,5 +273,27 @@ def test_wireless_phone_pairing_webrtc_signaling_and_teacher_gate(tmp_path: Path
         p_obj.expires_at = p_obj.created_at - timedelta(minutes=1)
         p_obj.last_seen_at = p_obj.created_at - timedelta(minutes=10)
         assert client.post(f"/api/wireless-mic/public/{pid}/authenticate", json={"token": token}).status_code == 401
+
+    get_settings.cache_clear()
+
+
+def test_gateway_degrades_gracefully_when_port_already_in_use(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "storage"))
+    # Bind an ephemeral port first so gateway startup hits address-in-use SystemExit(3)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("0.0.0.0", 0))
+        occupied.listen(1)
+        busy_port = occupied.getsockname()[1]
+        monkeypatch.setenv("WIRELESS_MIC_PORT", str(busy_port))
+        get_settings.cache_clear()
+
+        async def _exercise():
+            runner = WirelessMicGatewayRunner()
+            await runner.start()
+            assert wireless_mic_manager.gateway_active is False
+            assert wireless_mic_manager.gateway_error != ""
+            await runner.stop()
+
+        asyncio.run(_exercise())
 
     get_settings.cache_clear()

@@ -53,7 +53,7 @@ export function decideSectionLayout(
   viewportWidth: number,
   manualOverride?: LayoutTemplateKind,
 ): LayoutDecision {
-  const isWide = viewportWidth >= 1024;
+  const isWide = viewportWidth >= 900;
   const template: LayoutTemplateKind =
     manualOverride ||
     (section.layout_hint && section.layout_hint !== 'auto' && isValidTemplate(section.layout_hint)
@@ -64,13 +64,13 @@ export function decideSectionLayout(
   const hasFormula = Boolean(section.formula?.latex);
   const hasTable = Boolean(section.comparison_data?.columns?.length);
 
-  let splitDirection: 'side-by-side' | 'stacked' = isWide && hasDiagram ? 'side-by-side' : 'stacked';
+  // Use balanced side-by-side space (Notes left, Visual/Drawing Explanation right) on standard screens
+  let splitDirection: 'side-by-side' | 'stacked' = isWide ? 'side-by-side' : 'stacked';
   let primarySpan: LayoutDecision['primarySpan'] = 'full';
 
   if (template === 'DefinitionLayout') {
     primarySpan = 'top-center';
-    splitDirection = isWide && (hasDiagram || section.examples.length > 0) ? 'side-by-side' : 'stacked';
-  } else if (template === 'ProcessLayout' && isWide && hasDiagram) {
+  } else if (template === 'ProcessLayout' && isWide) {
     splitDirection = 'side-by-side';
     primarySpan = 'left-60';
   } else if (template === 'ArchitectureLayout') {
@@ -78,7 +78,6 @@ export function decideSectionLayout(
     primarySpan = 'right-60';
   } else if (template === 'FormulaLayout') {
     primarySpan = 'top-center';
-    splitDirection = 'stacked';
   } else if (template === 'ComparisonLayout' || hasTable) {
     primarySpan = 'full';
     splitDirection = 'stacked';

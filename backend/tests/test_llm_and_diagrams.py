@@ -103,6 +103,11 @@ def test_mermaid_and_graphviz_validation():
     bad = validate_and_repair_mermaid("flowchart LR\n  A[Unclosed --> B[Node]")
     assert bad.is_valid is False
 
+    html_tags = validate_and_repair_mermaid("flowchart LR\n  A[<!DOCTYPE>] --> B[]")
+    assert html_tags.is_valid is True
+    assert "[]" not in html_tags.repaired_code
+    assert "<!DOCTYPE>" not in html_tags.repaired_code
+
     dot_ok = validate_graphviz_dot("A -> B -> C;")
     assert dot_ok.is_valid is True
     assert "digraph" in dot_ok.repaired_code

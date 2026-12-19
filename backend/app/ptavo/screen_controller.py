@@ -44,6 +44,13 @@ def _save_screen_state(session_id: str, state: dict[str, Any]) -> dict[str, Any]
     return copy.deepcopy(state)
 
 
+def sync_board_index(session_id: str, active_board_index: int) -> dict[str, Any]:
+    """Keeps screen_state.active_board_index aligned when teacher switches/jumps boards."""
+    state = get_screen_state(session_id)
+    state["active_board_index"] = max(0, int(active_board_index))
+    return _save_screen_state(session_id, state)
+
+
 def _push_history(state: dict[str, Any]) -> None:
     snap = {
         k: copy.deepcopy(v)

@@ -112,15 +112,20 @@ class HybridRAGEngine:
     def _embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        if _has_pkg("sentence_transformers"):
+        if _has_pkg("sentence_transformers") and self._embedder is not False:
             try:
                 if self._embedder is None:
                     from sentence_transformers import SentenceTransformer  # type: ignore
 
-                    self._embedder = SentenceTransformer(get_settings().embedding_model_name)
+                    model_name = get_settings().embedding_model_name
+                    try:
+                        self._embedder = SentenceTransformer(model_name, local_files_only=True)
+                    except Exception:
+                        self._embedder = SentenceTransformer(model_name)
                 embs = self._embedder.encode(texts, normalize_embeddings=True)
                 return [e.tolist() for e in embs]
             except Exception as exc:
+                self._embedder = False
                 logger.warning("SentenceTransformer unavailable, using fallback embeddings: %s", exc)
         return [_hash_embed(t) for t in texts]
 
@@ -175,7 +180,12 @@ class HybridRAGEngine:
                 if self._cross_encoder is None:
                     from sentence_transformers import CrossEncoder  # type: ignore
 
-                    self._cross_encoder = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+                    try:
+                        self._cross_encoder = CrossEncoder(
+                            "cross-encoder/ms-marco-MiniLM-L-6-v2", local_files_only=True
+                        )
+                    except Exception:
+                        self._cross_encoder = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
                 score = float(self._cross_encoder.predict([(query, passage)])[0])
                 return 1.0 / (1.0 + math.exp(-score))
             except Exception:

@@ -114,16 +114,24 @@ class UnifiedLLMManager:
                 client = genai.Client(api_key=api_key)
                 for idx, candidate in enumerate(candidates):
                     try:
-                        response = client.models.generate_content(
-                            model=candidate,
-                            contents=user_prompt,
-                            config=types.GenerateContentConfig(
-                                system_instruction=system_prompt,
-                                response_mime_type="application/json",
-                                temperature=0.2,
-                            ),
-                        )
+                        def _call_gemini(m: str = candidate):
+                            return client.models.generate_content(
+                                model=m,
+                                contents=user_prompt,
+                                config=types.GenerateContentConfig(
+                                    system_instruction=system_prompt,
+                                    response_mime_type="application/json",
+                                    temperature=0.2,
+                                ),
+                            )
+
+                        response = await asyncio.wait_for(asyncio.to_thread(_call_gemini), timeout=20.0)
                         return True, candidate, response.text or "", ""
+                    except asyncio.TimeoutError:
+                        last_err = f"Gemini request timed out on model '{candidate}'."
+                        if idx < len(candidates) - 1:
+                            continue
+                        break
                     except Exception as exc:
                         last_err = str(exc)
                         if any(code in last_err for code in ("503", "429", "UNAVAILABLE", "NOT_FOUND")) and idx < len(candidates) - 1:
@@ -145,19 +153,27 @@ class UnifiedLLMManager:
                 from groq import Groq  # type: ignore
 
                 client = Groq(api_key=api_key)
-                for candidate in candidates:
+                for idx, candidate in enumerate(candidates):
                     try:
-                        completion = client.chat.completions.create(
-                            model=candidate,
-                            messages=[
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": user_prompt},
-                            ],
-                            temperature=0.2,
-                            response_format={"type": "json_object"},
-                        )
+                        def _call_groq(m: str = candidate):
+                            return client.chat.completions.create(
+                                model=m,
+                                messages=[
+                                    {"role": "system", "content": system_prompt},
+                                    {"role": "user", "content": user_prompt},
+                                ],
+                                temperature=0.2,
+                                response_format={"type": "json_object"},
+                            )
+
+                        completion = await asyncio.wait_for(asyncio.to_thread(_call_groq), timeout=20.0)
                         content = completion.choices[0].message.content or ""
                         return True, candidate, content, ""
+                    except asyncio.TimeoutError:
+                        last_err = f"Groq request timed out on model '{candidate}'."
+                        if idx < len(candidates) - 1:
+                            continue
+                        break
                     except Exception as exc:
                         last_err = str(exc)
                         if any(code in last_err for code in ("model_not_found", "404", "429")):

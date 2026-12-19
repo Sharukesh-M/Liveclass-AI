@@ -19,6 +19,7 @@ import type { CanonicalLectureDocument, LectureSummary, SubjectItem } from '@/ty
 import {
   collectDiagramPngsForDocument,
   downloadBlobFile,
+  downloadUrlFile,
   renderBoardToPng,
 } from '@/utils/visualizationExport';
 
@@ -145,9 +146,16 @@ export const LectureHistoryPage: React.FC<LectureHistoryPageProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const pdf = await api.generateLecturePdf(lec.id);
-                  notify('success', 'Lecture Review PDF Ready', pdf.title);
-                  window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+                  try {
+                    const pdf = await api.generateLecturePdf(lec.id);
+                    notify('success', 'Lecture Review PDF Ready', pdf.title);
+                    await downloadUrlFile(
+                      `${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`,
+                      `${lec.title || 'lecture_review'}_review.pdf`,
+                    );
+                  } catch (err) {
+                    notify('error', 'PDF Export Failed', err instanceof Error ? err.message : '');
+                  }
                 }}
                 title="Download Lecture Review"
                 className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose px-2 py-1 text-[11px] font-medium text-brand-roseGold hover:bg-brand-blush"
@@ -194,11 +202,18 @@ export const LectureHistoryPage: React.FC<LectureHistoryPageProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const detail = await api.getLectureDetail(lec.id);
-                  const pngs = await collectDiagramPngsForDocument(detail.canonical_document);
-                  const pdf = await api.exportCompletePdf(lec.id, pngs);
-                  notify('success', 'Complete Lecture Documentation Ready', `${pdf.page_count} pages`);
-                  window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+                  try {
+                    const detail = await api.getLectureDetail(lec.id);
+                    const pngs = await collectDiagramPngsForDocument(detail.canonical_document);
+                    const pdf = await api.exportCompletePdf(lec.id, pngs);
+                    notify('success', 'Complete Lecture Documentation Ready', `${pdf.page_count} pages`);
+                    await downloadUrlFile(
+                      `${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`,
+                      `${lec.title || 'lecture'}_complete.pdf`,
+                    );
+                  } catch (err) {
+                    notify('error', 'Complete PDF Failed', err instanceof Error ? err.message : '');
+                  }
                 }}
                 title="Download Complete Lecture Documentation PDF"
                 className="inline-flex items-center gap-1 rounded-lg border border-brand-roseGold/60 bg-brand-blush/40 px-2 py-1 text-[11px] font-semibold text-brand-roseGold hover:bg-brand-blush"
@@ -266,7 +281,10 @@ export const LectureHistoryPage: React.FC<LectureHistoryPageProps> = ({
                     diagram_pngs: diagramPngs,
                   });
                   notify('success', 'Visualizations PDF Ready', `${pdf.page_count} landscape pages`);
-                  window.open(`${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`, '_blank');
+                  await downloadUrlFile(
+                    `${getApiBaseUrl()}/api/documents/pdfs/${pdf.id}/file`,
+                    `${vizModalLecture.lecture.title || 'lecture'}_visualizations.pdf`,
+                  );
                 } catch (err) {
                   notify('error', 'Export Failed', err instanceof Error ? err.message : '');
                 } finally {

@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap');
 @import 'katex/dist/katex.min.css';
 
 @tailwind base;
@@ -62,4 +62,72 @@ h1, h2, h3, h4, .font-display {
   overflow-x: auto;
   overflow-y: hidden;
   padding: 0.25rem 0;
+}
+
+/* Live Smartboard Pen Handwriting Animation & Subtle Ruled Notebook Texture */
+@keyframes penWriteMotion {
+  0%, 100% {
+    transform: translate(0px, 0px) rotate(-10deg);
+  }
+  25% {
+    transform: translate(2px, -3px) rotate(-4deg);
+  }
+  50% {
+    transform: translate(4px, 1px) rotate(-14deg);
+  }
+  75% {
+    transform: translate(1px, -2px) rotate(-7deg);
+  }
+}
+
+.animate-pen-write {
+  animation: penWriteMotion 0.42s ease-in-out infinite;
+}
+
+.font-handwriting {
+  font-family: 'Caveat', 'Kalam', 'Segoe Script', Georgia, serif;
+  letter-spacing: 0.01em;
+}
+
+.chalkboard-surface {
+  background-image: linear-gradient(to bottom, transparent 27px, rgba(244, 194, 194, 0.14) 28px);
+  background-size: 100% 28px;
+}
+
+/* Teacher-Style Traditional Classroom Blackboard */
+.teacher-blackboard {
+  position: relative;
+  background-color: #1b2823;
+  background-image:
+    radial-gradient(ellipse at 18% 22%, rgba(255, 255, 255, 0.045) 0%, transparent 52%),
+    radial-gradient(ellipse at 82% 72%, rgba(255, 255, 255, 0.04) 0%, transparent 48%),
+    radial-gradient(ellipse at 50% 45%, rgba(38, 58, 50, 0.55) 0%, rgba(21, 32, 28, 0.92) 100%);
+  border: 6px solid #757d79;
+  box-shadow:
+    inset 0 0 36px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 8px 24px rgba(15, 23, 20, 0.25);
+  color: #f4f7f2;
+}
+
+.teacher-blackboard::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: -6px;
+  height: 4px;
+  background: linear-gradient(90deg, #8b9490, #b8c0bc, #8b9490);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.chalk-handwriting {
+  font-family: 'Caveat', 'Kalam', 'Segoe Script', Georgia, serif;
+  text-shadow: 0 0 1.2px rgba(244, 247, 242, 0.35);
+}
+
+.teacher-blackboard .katex,
+.teacher-blackboard .katex * {
+  color: #f4f7f2 !important;
 }

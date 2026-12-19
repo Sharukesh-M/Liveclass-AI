@@ -268,8 +268,19 @@ describe('LiveClassroomPage Voice Status, Board Switching, and Separate Download
       'Voice verification unavailable',
     );
 
-    // Teacher starts at Board 1 / 2 and switches cleanly to Board 2 / 2
+    // Teacher starts at Board 1 / 2 and switches cleanly to Board 2 / 2, then Back, then Jump to Latest
     expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 1 / 2');
+    fireEvent.click(screen.getByRole('button', { name: /jump to latest \(board 2\)/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 2 / 2');
+      expect(mockUpdateLectureState).toHaveBeenCalledWith('sess-1', { active_board_index: 1 });
+    });
+
+    // Previous moves back to Board 1, and Next returns to Board 2
+    fireEvent.click(screen.getByRole('button', { name: /previous board/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 1 / 2');
+    });
     fireEvent.click(screen.getByRole('button', { name: /next board/i }));
     await waitFor(() => {
       expect(screen.getByTestId('board-position-indicator')).toHaveTextContent('Board 2 / 2');

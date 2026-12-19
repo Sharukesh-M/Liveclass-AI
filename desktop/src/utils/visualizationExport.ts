@@ -222,34 +222,41 @@ export async function renderBoardToPng(
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('2D canvas context unavailable.');
 
-  // Soft white + Lavender Blush presentation backdrop
+  // Dark slate-green classroom blackboard backdrop
   const grad = ctx.createLinearGradient(0, 0, 0, height);
-  grad.addColorStop(0, '#FFFFFF');
-  grad.addColorStop(1, '#FFF5F9');
+  grad.addColorStop(0, '#1D2C27');
+  grad.addColorStop(1, '#15201C');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  // Top rose-gold masthead bar
+  // Subtle metallic frame inset
+  ctx.strokeStyle = '#757D79';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.roundRect(3, 3, width - 6, height - 6, 4);
+  ctx.stroke();
+
+  // Top pink-chalk masthead bar
   const subj = doc.metadata.subject_code
     ? `${doc.metadata.subject_code} · ${doc.metadata.subject_name}`
     : doc.metadata.subject_name || 'LIVECLASS AI';
   ctx.font = '700 18px Inter, system-ui, sans-serif';
-  ctx.fillStyle = '#B76E79';
+  ctx.fillStyle = '#93C5FD';
   ctx.fillText(subj.toUpperCase(), padX, 52);
 
   ctx.font = '700 34px Manrope, Inter, system-ui, sans-serif';
-  ctx.fillStyle = '#1E232F';
+  ctx.fillStyle = '#F6A6BC';
   ctx.fillText(board.topic, padX, 96);
 
   // Right board indicator badge
   const badgeText = `Board ${board.pageNumber} of ${totalBoards}`;
   ctx.font = '600 18px Inter, system-ui, sans-serif';
   const bw = ctx.measureText(badgeText).width + 36;
-  drawRoundedRect(ctx, width - padX - bw, 44, bw, 42, 12, '#FFF0F5', '#F4C2C2');
-  ctx.fillStyle = '#B76E79';
+  drawRoundedRect(ctx, width - padX - bw, 44, bw, 42, 12, '#141F1B', '#F6A6BC');
+  ctx.fillStyle = '#FDE68A';
   ctx.fillText(badgeText, width - padX - bw + 18, 71);
 
-  ctx.strokeStyle = '#F4C2C2';
+  ctx.strokeStyle = '#F6A6BC';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(padX, 122);
@@ -312,35 +319,35 @@ export async function renderBoardToPng(
     const totalBodyH = hasSideDiag ? Math.max(cardContentH - 56, diagDrawH + 40) : cardContentH - 56 + (diagImg ? diagDrawH + 48 : 0);
     const cardH = Math.max(160, 68 + totalBodyH + innerPad);
 
-    drawRoundedRect(ctx, padX, y, contentW, cardH, 20, '#FFFFFF', '#F4C2C2');
+    drawRoundedRect(ctx, padX, y, contentW, cardH, 20, '#182420', '#5E6D67');
 
     // Card header + layout template pill
     ctx.font = '700 24px Manrope, Inter, system-ui, sans-serif';
-    ctx.fillStyle = '#1E232F';
+    ctx.fillStyle = '#93C5FD';
     ctx.fillText(section.title || board.topic, padX + innerPad, y + 40);
 
     const tplLabel = decision.template.replace('Layout', '');
     ctx.font = '600 14px Inter, system-ui, sans-serif';
     const tw = ctx.measureText(tplLabel).width + 24;
-    drawRoundedRect(ctx, width - padX - innerPad - tw, y + 18, tw, 30, 10, '#FFF0F5', '#F4C2C2');
-    ctx.fillStyle = '#B76E79';
+    drawRoundedRect(ctx, width - padX - innerPad - tw, y + 18, tw, 30, 10, '#141F1B', '#F6A6BC');
+    ctx.fillStyle = '#F6A6BC';
     ctx.fillText(tplLabel, width - padX - innerPad - tw + 12, y + 38);
 
     let cy = y + 72;
     const tx = padX + innerPad;
 
-    // Definitions
+    // Definitions (yellow chalk cloud/highlight frame)
     if (section.definitions?.length) {
       for (const d of section.definitions) {
         ctx.font = '400 20px Inter, system-ui, sans-serif';
         const dLines = wrapTextLines(ctx, `${d.term}: ${d.definition}`, textColW - 24);
         const boxH = 26 + dLines.length * 28;
-        drawRoundedRect(ctx, tx, cy, textColW, boxH, 12, '#FFF8FA', '#B76E79');
+        drawRoundedRect(ctx, tx, cy, textColW, boxH, 12, '#141F1B', '#FDE68A');
         ctx.font = '700 18px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#B76E79';
+        ctx.fillStyle = '#FDE68A';
         ctx.fillText(d.term, tx + 14, cy + 24);
         ctx.font = '400 19px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#1E232F';
+        ctx.fillStyle = '#F4F7F2';
         dLines.forEach((ln, li) => {
           ctx.fillText(ln, tx + 14, cy + 48 + li * 26);
         });
@@ -351,7 +358,7 @@ export async function renderBoardToPng(
     // Explanation
     if (section.explanation) {
       ctx.font = '400 21px Inter, system-ui, sans-serif';
-      ctx.fillStyle = '#2B313F';
+      ctx.fillStyle = '#F4F7F2';
       const lines = wrapTextLines(ctx, section.explanation, textColW);
       lines.forEach((ln) => {
         ctx.fillText(ln, tx, cy + 20);
@@ -360,16 +367,16 @@ export async function renderBoardToPng(
       cy += 8;
     }
 
-    // Bullet Points
+    // Bullet Points (pink chalk numbered bullets)
     if (section.bullet_points?.length) {
       ctx.font = '400 20px Inter, system-ui, sans-serif';
       for (const pt of section.bullet_points) {
         const lines = wrapTextLines(ctx, pt, textColW - 26);
-        ctx.fillStyle = '#B76E79';
+        ctx.fillStyle = '#F6A6BC';
         ctx.beginPath();
         ctx.arc(tx + 8, cy + 13, 4, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#1E232F';
+        ctx.fillStyle = '#F4F7F2';
         lines.forEach((ln) => {
           ctx.fillText(ln, tx + 24, cy + 19);
           cy += 28;
@@ -378,23 +385,23 @@ export async function renderBoardToPng(
       }
     }
 
-    // Formula Block
+    // Formula Block (yellow chalk box)
     if (section.formula?.latex) {
       const fh = 64 + (section.formula.explanation ? 30 : 0) + (section.formula.variables?.length || 0) * 24;
-      drawRoundedRect(ctx, tx, cy, textColW, fh, 12, '#FFF0F5', '#F4C2C2');
+      drawRoundedRect(ctx, tx, cy, textColW, fh, 12, '#141F1B', '#FDE68A');
       ctx.font = '700 22px monospace';
-      ctx.fillStyle = '#1E232F';
+      ctx.fillStyle = '#FDE68A';
       ctx.fillText(section.formula.latex, tx + 18, cy + 36);
       let fy = cy + 62;
       if (section.formula.explanation) {
         ctx.font = '400 17px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#525866';
+        ctx.fillStyle = '#C7D2CC';
         ctx.fillText(section.formula.explanation.slice(0, 110), tx + 18, fy);
         fy += 28;
       }
       for (const v of section.formula.variables || []) {
         ctx.font = '600 16px monospace';
-        ctx.fillStyle = '#B76E79';
+        ctx.fillStyle = '#93C5FD';
         ctx.fillText(`${v.symbol}: ${v.meaning}`, tx + 18, fy);
         fy += 24;
       }
@@ -406,17 +413,17 @@ export async function renderBoardToPng(
       const cols = section.comparison_data.columns;
       const rows = section.comparison_data.rows || [];
       const colW = Math.floor(textColW / cols.length);
-      drawRoundedRect(ctx, tx, cy, textColW, 42, 8, '#B76E79');
+      drawRoundedRect(ctx, tx, cy, textColW, 42, 8, '#23352E', '#F6A6BC');
       ctx.font = '700 17px Inter, system-ui, sans-serif';
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = '#F6A6BC';
       cols.forEach((col, ci) => {
         ctx.fillText(String(col).slice(0, 28), tx + ci * colW + 12, cy + 27);
       });
       cy += 42;
       rows.forEach((row, ri) => {
-        drawRoundedRect(ctx, tx, cy, textColW, 40, 0, ri % 2 === 0 ? '#FFFFFF' : '#FFF5F8', '#F4C2C2');
+        drawRoundedRect(ctx, tx, cy, textColW, 40, 0, ri % 2 === 0 ? '#182420' : '#1D2B26', '#5E6D67');
         ctx.font = '400 16px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#1E232F';
+        ctx.fillStyle = '#F4F7F2';
         row.forEach((cell, ci) => {
           ctx.fillText(String(cell).slice(0, 34), tx + ci * colW + 12, cy + 25);
         });
@@ -430,26 +437,26 @@ export async function renderBoardToPng(
       for (const ex of section.examples) {
         const probLines = wrapTextLines(ctx, ex.problem, textColW - 28);
         const exH = 38 + probLines.length * 26 + (ex.steps?.length || 0) * 26 + (ex.final_answer ? 34 : 0);
-        drawRoundedRect(ctx, tx, cy, textColW, exH, 12, '#FFF9FB', '#C8AD7F');
+        drawRoundedRect(ctx, tx, cy, textColW, exH, 12, '#141F1B', '#F6A6BC');
         ctx.font = '700 15px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#B76E79';
-        ctx.fillText('WORKED EXAMPLE', tx + 14, cy + 22);
+        ctx.fillStyle = '#F6A6BC';
+        ctx.fillText('EXAMPLE', tx + 14, cy + 22);
         ctx.font = '600 18px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#1E232F';
+        ctx.fillStyle = '#F4F7F2';
         let ey = cy + 46;
         probLines.forEach((ln) => {
           ctx.fillText(ln, tx + 14, ey);
           ey += 26;
         });
         ctx.font = '400 17px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#525866';
+        ctx.fillStyle = '#C7D2CC';
         (ex.steps || []).forEach((st, si) => {
           ctx.fillText(`${si + 1}. ${st.slice(0, 95)}`, tx + 18, ey);
           ey += 25;
         });
         if (ex.final_answer) {
           ctx.font = '700 17px Inter, system-ui, sans-serif';
-          ctx.fillStyle = '#B76E79';
+          ctx.fillStyle = '#FDE68A';
           ctx.fillText(`Answer: ${ex.final_answer}`, tx + 14, ey + 4);
         }
         cy += exH + 12;
@@ -461,10 +468,10 @@ export async function renderBoardToPng(
       const dx = hasSideDiag ? padX + Math.floor(contentW * 0.58) : padX + innerPad;
       const dy = hasSideDiag ? y + 72 : cy + 4;
       const boxW = hasSideDiag ? Math.floor(contentW * 0.40) : contentW - innerPad * 2;
-      drawRoundedRect(ctx, dx, dy, boxW, diagDrawH + 34, 14, '#FFFFFF', '#F4C2C2');
+      drawRoundedRect(ctx, dx, dy, boxW, diagDrawH + 34, 14, '#1B2823', '#93C5FD');
       if (section.visualization?.title) {
         ctx.font = '700 14px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#B76E79';
+        ctx.fillStyle = '#93C5FD';
         ctx.fillText(section.visualization.title.slice(0, 64), dx + 14, dy + 22);
       }
       ctx.drawImage(diagImg, dx + Math.max(12, (boxW - diagDrawW) / 2), dy + 28, diagDrawW, diagDrawH);
@@ -475,8 +482,8 @@ export async function renderBoardToPng(
 
   // Footer
   ctx.font = '400 15px Inter, system-ui, sans-serif';
-  ctx.fillStyle = '#525866';
-  ctx.fillText(`${doc.metadata.title} · LIVECLASS AI Visualization Board`, padX, height - 24);
+  ctx.fillStyle = '#C7D2CC';
+  ctx.fillText(`${doc.metadata.title} · LIVECLASS AI Teacher Blackboard`, padX, height - 24);
 
   const dataUrl = canvas.toDataURL('image/png');
   const blob = await new Promise<Blob>((resolve, reject) => {
@@ -505,4 +512,15 @@ export function downloadBlobFile(blob: Blob, filename: string): void {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadUrlFile(url: string, filename: string): Promise<void> {
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    downloadBlobFile(blob, filename);
+  } catch {
+    window.open(url, '_blank');
+  }
 }

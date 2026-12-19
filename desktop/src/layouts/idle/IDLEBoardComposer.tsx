@@ -20,6 +20,7 @@ import {
   SummaryLayout,
   type IDLELayoutProps,
 } from '@/layouts/idle/IDLELayouts';
+import { BlackboardScene } from '@/components/blackboard/BlackboardScene';
 import { ConceptGraphPanel } from '@/components/visuals/ConceptGraphPanel';
 
 const TEMPLATE_MAP: Record<LayoutTemplateKind, React.FC<IDLELayoutProps>> = {
@@ -61,7 +62,9 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
   );
   const [internalPageIdx, setInternalPageIdx] = useState(0);
   const [showCollapsedEarlier, setShowCollapsedEarlier] = useState(false);
+  const [visualStyle, setVisualStyle] = useState<'blackboard' | 'notes'>('blackboard');
   const prevPageCountRef = useRef(0);
+  const boardContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -121,6 +124,7 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
     } else {
       setInternalPageIdx(clamped);
     }
+    boardContainerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   };
 
   const activeConceptId = useMemo(() => {
@@ -171,7 +175,7 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
   const boardTitle = currentPage.sections[0]?.section?.title || currentPage.topic;
 
   return (
-    <div id="idle-active-board-capture" className="flex flex-col gap-4">
+    <div id="idle-active-board-capture" ref={boardContainerRef} className="flex flex-col gap-4 w-full">
       {/* Main Topic Header + Board Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-brand-teaRose/60 pb-4">
         <div className="text-center sm:text-left flex-1 min-w-[200px]">
@@ -211,6 +215,32 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
             <span className="inline-flex items-center gap-1 rounded-full bg-brand-blush px-2.5 py-1 text-xs font-medium text-brand-roseGold border border-brand-teaRose">
               <Lock className="h-3 w-3" /> Frozen
             </span>
+          )}
+          {!projectorMode && (
+            <div className="inline-flex rounded-lg border border-brand-teaRose bg-white p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setVisualStyle('blackboard')}
+                className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
+                  visualStyle === 'blackboard'
+                    ? 'bg-[#1B2823] text-[#FDE68A]'
+                    : 'text-ink-secondary hover:bg-brand-blush'
+                }`}
+              >
+                Blackboard
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisualStyle('notes')}
+                className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
+                  visualStyle === 'notes'
+                    ? 'bg-brand-roseGold text-white'
+                    : 'text-ink-secondary hover:bg-brand-blush'
+                }`}
+              >
+                Clean Cards
+              </button>
+            </div>
           )}
           <button
             type="button"
@@ -270,7 +300,7 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
             </button>
           );
         })}
-        {pages.length > 1 && safeIdx < pages.length - 1 && !layoutFrozen && (
+        {pages.length > 1 && safeIdx < pages.length - 1 && (
           <button
             type="button"
             onClick={() => selectBoard(pages.length - 1)}
@@ -281,20 +311,35 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
         )}
       </div>
 
-      {/* Deterministic non-overlapping vertical/grid composition */}
-      <div className="space-y-5" data-board-title={boardTitle}>
-        {currentPage.sections.map(({ section, decision }) => {
-          const LayoutComp = TEMPLATE_MAP[decision.template] || ExplanationLayout;
-          return (
-            <LayoutComp
-              key={section.id}
-              section={section}
-              decision={decision}
-              projectorMode={projectorMode}
-              onSvgRendered={onSvgRendered}
-            />
-          );
-        })}
+      {/* Teacher-Style Blackboard (default) or Structured Card Notes */}
+      <div className="space-y-4" data-board-title={boardTitle}>
+        {visualStyle === 'blackboard' ? (
+          <BlackboardScene
+            document={document}
+            page={currentPage}
+            projectorMode={projectorMode}
+            isLiveBoard={safeIdx === pages.length - 1}
+            writingSpeedCps={Number(document?.metadata?.writing_speed_cps || 16)}
+            onSvgRendered={onSvgRendered}
+          />
+        ) : (
+          currentPage.sections.map(({ section, decision }) => {
+            const LayoutComp = TEMPLATE_MAP[decision.template] || ExplanationLayout;
+            const newestSection = filteredSections[filteredSections.length - 1];
+            const isNewest = Boolean(newestSection && newestSection.id === section.id);
+            return (
+              <LayoutComp
+                key={section.id}
+                section={section}
+                decision={decision}
+                projectorMode={projectorMode}
+                isWritingActive={isNewest}
+                writingSpeedCps={Number(document?.metadata?.writing_speed_cps || 16)}
+                onSvgRendered={onSvgRendered}
+              />
+            );
+          })
+        )}
       </div>
 
       {/* Progressive SA-PCG Concept Graph Status Strip on Projector */}

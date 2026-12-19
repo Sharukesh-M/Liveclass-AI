@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/DesignSystem';
 import { useToast } from '@/components/ui/ToastContext';
 import { api, getApiBaseUrl } from '@/services/api';
+import { downloadUrlFile } from '@/utils/visualizationExport';
 import type { SubjectItem } from '@/types/liveclass';
 
 interface ReportItem {
@@ -204,7 +205,10 @@ export const ReportsPage: React.FC = () => {
                       </SecondaryButton>
                       <SecondaryButton
                         onClick={() =>
-                          window.open(`${getApiBaseUrl()}/api/documents/reports/${rep.id}/export/pdf`, '_blank')
+                          void downloadUrlFile(
+                            `${getApiBaseUrl()}/api/documents/reports/${rep.id}/export/pdf`,
+                            `coverage_report_${rep.id.slice(0, 8)}.pdf`,
+                          )
                         }
                         className="text-xs py-1.5"
                       >
@@ -213,7 +217,10 @@ export const ReportsPage: React.FC = () => {
                       </SecondaryButton>
                       <SecondaryButton
                         onClick={() =>
-                          window.open(`${getApiBaseUrl()}/api/documents/reports/${rep.id}/export/csv`, '_blank')
+                          void downloadUrlFile(
+                            `${getApiBaseUrl()}/api/documents/reports/${rep.id}/export/csv`,
+                            `coverage_report_${rep.id.slice(0, 8)}.csv`,
+                          )
                         }
                         className="text-xs py-1.5"
                       >

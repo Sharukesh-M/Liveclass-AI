@@ -13,6 +13,7 @@ import {
 import { useToast } from '@/components/ui/ToastContext';
 import { api, getApiBaseUrl } from '@/services/api';
 import type { SubjectItem, UploadedDocumentItem } from '@/types/liveclass';
+import { downloadUrlFile } from '@/utils/visualizationExport';
 
 export const DocumentsLibraryPage: React.FC = () => {
   const { notify } = useToast();
@@ -286,7 +287,10 @@ export const DocumentsLibraryPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() =>
-                    window.open(`${getApiBaseUrl()}/api/subjects/documents/${doc.id}/file`, '_blank')
+                    void downloadUrlFile(
+                      `${getApiBaseUrl()}/api/subjects/documents/${doc.id}/file`,
+                      doc.original_filename || `${doc.title || 'document'}.pdf`,
+                    )
                   }
                   className="rounded-xl border border-brand-teaRose p-2 text-ink-secondary hover:bg-brand-blush"
                   title="Download PDF"

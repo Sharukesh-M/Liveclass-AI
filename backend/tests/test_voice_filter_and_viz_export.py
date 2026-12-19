@@ -332,6 +332,7 @@ def test_audio_pipeline_blocks_unregistered_and_exports_separate_visualizations(
         )
         assert sw.status_code == 200
         assert sw.json()["session"]["active_board_index"] == 1
+        assert sw.json()["canonical_document"]["screen_state"]["active_board_index"] == 1
 
         # Existing Lecture Review PDF still works cleanly
         review_resp = client.post(f"/api/documents/lectures/{session_id}/generate-pdf", json={})

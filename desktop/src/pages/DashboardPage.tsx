@@ -28,6 +28,7 @@ import {
 import { TeacherOnboardingWizard } from '@/components/onboarding/TeacherOnboardingWizard';
 import { api, getApiBaseUrl } from '@/services/api';
 import type { DashboardSummary, PageId } from '@/types/liveclass';
+import { downloadUrlFile } from '@/utils/visualizationExport';
 
 interface DashboardPageProps {
   onNavigate: (page: PageId) => void;
@@ -410,7 +411,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     date={doc.created_at}
                     onPreview={() => onNavigate('generated-documents')}
                     onDownload={() =>
-                      window.open(`${getApiBaseUrl()}/api/documents/pdfs/${doc.id}/file`, '_blank')
+                      void downloadUrlFile(
+                        `${getApiBaseUrl()}/api/documents/pdfs/${doc.id}/file`,
+                        `${doc.title || 'lecture_notes'}.pdf`,
+                      )
                     }
                   />
                 ))}

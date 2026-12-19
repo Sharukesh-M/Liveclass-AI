@@ -39,6 +39,12 @@ class WirelessMicGatewayRunner:
         self._server: uvicorn.Server | None = None
         self._task: asyncio.Task | None = None
 
+    async def _serve_guarded(self, server: uvicorn.Server) -> None:
+        try:
+            await server.serve()
+        except SystemExit as exc:
+            raise RuntimeError(f"Gateway server exited with code {exc.code}") from exc
+
     async def start(self) -> None:
         settings = get_settings()
         if not settings.wireless_mic_gateway_enabled:
@@ -65,17 +71,25 @@ class WirelessMicGatewayRunner:
             )
             self._server = uvicorn.Server(config)
             self._server.install_signal_handlers = lambda: None  # Managed cleanly by parent app lifespan
-            self._task = asyncio.create_task(self._server.serve())
+            self._task = asyncio.create_task(self._serve_guarded(self._server))
             # Give socket bind a brief moment to report startup success or conflict
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.25)
             if self._task.done():
-                exc = self._task.exception()
-                raise RuntimeError(str(exc) if exc else "Gateway exited unexpectedly.")
+                exc = None
+                with suppress(BaseException):
+                    exc = self._task.exception()
+                self._task = None
+                self._server = None
+                raise RuntimeError(str(exc) if exc else f"Gateway could not bind port {port}.")
             wireless_mic_manager.gateway_active = True
             wireless_mic_manager.gateway_protocol = "https"
             wireless_mic_manager.gateway_error = ""
             logger.info("Wireless Mic LAN HTTPS Gateway listening at https://%s:%s", lan_ip, port)
-        except Exception as exc:
+        except BaseException as exc:
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            self._server = None
+            self._task = None
             wireless_mic_manager.gateway_active = False
             wireless_mic_manager.gateway_error = str(exc)
             logger.warning("Wireless Mic LAN HTTPS Gateway failed to start on port %s: %s", port, exc)
@@ -86,9 +100,11 @@ class WirelessMicGatewayRunner:
         if self._task:
             try:
                 await asyncio.wait_for(self._task, timeout=2.0)
-            except Exception:
+            except BaseException as exc:
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
                 self._task.cancel()
-                with suppress(Exception):
+                with suppress(BaseException):
                     await self._task
         self._server = None
         self._task = None

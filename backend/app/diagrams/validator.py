@@ -43,9 +43,13 @@ def validate_and_repair_mermaid(code: str) -> DiagramValidationResult:
 
     repaired_lines: list[str] = []
     for ln in lines:
-        # Remove problematic HTML tags inside node labels
+        # Remove problematic HTML tags inside node labels cleanly without leaving empty brackets
         ln = re.sub(r"<br\s*/?>", " ", ln)
-        ln = re.sub(r"</?[a-zA-Z]+>", "", ln)
+        ln = re.sub(r"<!([A-Za-z0-9_]+)>", r"\1 Declaration", ln)
+        ln = re.sub(r"</?([a-zA-Z0-9_-]+)>", r"\1", ln)
+        # Replace any empty node labels like B[] or B() with safe fallback label
+        ln = re.sub(r"(\b[A-Za-z0-9_]+)\[\s*\]", r"\1[Output]", ln)
+        ln = re.sub(r"(\b[A-Za-z0-9_]+)\(\s*\)", r"\1(Step)", ln)
         repaired_lines.append(ln)
 
     repaired = "\n".join(repaired_lines)
