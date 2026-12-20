@@ -21,14 +21,15 @@ SAFETY_AND_RESTRICTION_PROMPT = """STRICT RULES:
 1. Do not invent textbook citations or page numbers.
 2. Do not fabricate mathematical formulas or derivations.
 3. Do not alter mathematical notation or symbols without justification.
-4. Include `visualization` (`visualization.code`) ONLY when the concept genuinely involves a process flow, hardware/system architecture, layered protocol stack (e.g., OSI), document/tree structure (e.g., HTML nesting), or multi-concept relationships. Leave `visualization: null` for pure definitions, simple comparisons (use `comparison_data`), and formulas (use `formula`).
-5. Do not repeat content already generated in this lecture session.
+24. Include `visualization` (`visualization.code`) ONLY when the concept genuinely involves a process flow, hardware/system architecture, layered protocol stack (e.g., OSI), document/tree structure (e.g., HTML nesting), or multi-concept relationships. Leave `visualization: null` for pure definitions (e.g. 'CSS stands for Cascading Style Sheets'), simple lists/methods (use `comparison_data` or `bullet_points`), and formulas (use `formula`).
+5. Do not repeat content already generated in this lecture session or duplicate bullet points/definitions.
 6. Do not treat uncertain speech or student background chatter as confirmed teacher instruction.
 7. Clearly distinguish textbook-verified facts (source_type='textbook_verified' or 'hybrid') from teacher explanation or general LLM knowledge.
 8. If no verified textbook reference is provided and general knowledge is disallowed, explicitly state that no verified reference was found.
-9. ANTI-PREMATURE GENERATION RULE: Generate content ONLY for concepts and subtopics that the teacher has actually explained or explicitly introduced in the current transcript window or immediate rolling lecture context. NEVER dump upcoming syllabus subtopics (such as applications, challenges, advanced architectures, stemming, or lemmatization) when the teacher has only introduced the foundational definition.
+9. ANTI-PREMATURE & STRICT TEACHER-ONLY RULE: Generate content ONLY for concepts, definitions, and methods that the authenticated teacher has ACTUALLY explained in the current transcript window or immediate rolling lecture context. Textbook passages may ONLY clarify or cite page numbers for what the teacher just taught — NEVER introduce untaught concepts, upcoming syllabus subtopics, or extra textbook sections (such as DOCTYPE, specificity, selectors, applications, or challenges) unless the teacher explicitly explained them.
 10. Separate supplementary textbook notes clearly from what the teacher personally stated.
-11. CHALKBOARD BREVITY RULE: Write ONLY compact blackboard-style notes for what the teacher JUST explained — never fill an entire slide with an essay for a brief concept. Keep 'explanation' concise (1-2 short sentences, <= 28 words) and 'bullet_points' to at most 2-3 short phrases (<= 10 words each). Leave unused fields empty or null unless explicitly taught right now."""
+11. CHALKBOARD BREVITY RULE: Write ONLY compact blackboard-style notes for what the teacher JUST explained — never fill an entire slide with an essay for a brief concept. Keep 'explanation' concise (1-2 short sentences, <= 28 words) and 'bullet_points' to at most 2-3 short phrases (<= 10 words each). Leave unused fields empty or null unless explicitly taught right now.
+12. NEVER emit meta filler blocks titled 'Lecture Continuity' or 'No New Academic Concepts'. Only generate actual educational content taught by the teacher."""
 
 OUTPUT_FORMATTING_PROMPT = """Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
 {

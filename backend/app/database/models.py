@@ -267,6 +267,7 @@ class TranscriptSegment(Base):
     corrected_text: Mapped[str] = mapped_column(Text, default="")
     speaker_label: Mapped[str] = mapped_column(String(40), default="teacher")  # teacher|other|uncertain
     speaker_confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    stt_confidence: Mapped[float] = mapped_column(Float, default=0.0)
     is_uncertain: Mapped[bool] = mapped_column(Boolean, default=False)
     is_corrected: Mapped[bool] = mapped_column(Boolean, default=False)
     language: Mapped[str] = mapped_column(String(24), default="en")
@@ -320,6 +321,25 @@ class GeneratedContent(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
     session: Mapped["LectureSession"] = relationship(back_populates="contents")
+
+
+class LectureConceptState(Base):
+    """Persistent lecture-level concept state for duplicate prevention & progressive updates."""
+
+    __tablename__ = "lecture_concept_states"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    session_id: Mapped[str] = mapped_column(ForeignKey("lecture_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    concept_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    concept_key: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    concept_name: Mapped[str] = mapped_column(String(300), nullable=False)
+    processed_transcript_segments: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    existing_visualization_id: Mapped[str | None] = mapped_column(
+        ForeignKey("generated_contents.id", ondelete="SET NULL"), nullable=True
+    )
+    concept_status: Mapped[str] = mapped_column(String(40), default="introduced")  # introduced|explained|extended|example_added|completed
+    semantic_keywords: Mapped[list[str]] = mapped_column(JSON, default=list)
+    last_updated_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
 class Diagram(Base):

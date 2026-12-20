@@ -227,10 +227,16 @@ export function useWavRecorder() {
     ) => {
       setError(null);
       try {
-        const audioConstraints: MediaTrackConstraints | boolean =
-          options?.deviceId && options.deviceId !== 'default' && options.deviceId !== 'browser_mic'
-            ? { echoCancellation: true, noiseSuppression: true }
-            : true;
+        const hasSpecificDevice =
+          Boolean(options?.deviceId) &&
+          options?.deviceId !== 'default' &&
+          options?.deviceId !== 'browser_mic';
+        const audioConstraints: MediaTrackConstraints = {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          ...(hasSpecificDevice ? { deviceId: { exact: options!.deviceId } } : {}),
+        };
 
         const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
         await attachMediaStream(stream, onChunk, { ...options, ownsTracks: true });

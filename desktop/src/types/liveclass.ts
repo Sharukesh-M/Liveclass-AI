@@ -383,6 +383,7 @@ export interface TranscriptSegmentItem {
   display_text: string;
   speaker_label: 'teacher' | 'other' | 'uncertain';
   speaker_confidence: number;
+  stt_confidence?: number;
   is_uncertain: boolean;
   is_corrected?: boolean;
   language?: string;

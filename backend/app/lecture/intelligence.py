@@ -26,12 +26,18 @@ from app.database.models import (
     Unit,
 )
 from app.diagrams.validator import validate_and_repair_mermaid, validate_graphviz_dot
+from app.lecture.concept_tracker import (
+    is_irrelevant_classroom_chatter,
+    record_concept_state_entry,
+    resolve_lecture_concept_action,
+)
 from app.llm.provider_manager import llm_manager
 from app.memory.session_cache import session_cache
 from app.prompts.manager import build_lecture_generation_prompt
 from app.ptavo.intent import (
     compute_scope_guardrail,
     detect_teaching_intent,
+    enforce_teacher_grounding,
     sanitize_premature_content,
 )
 from app.ptavo.screen_controller import (
@@ -308,6 +314,12 @@ async def process_transcript_window(
             "screen_state": new_screen_state,
         }
 
+    # Filter casual greetings, attendance, mic checks, and non-educational classroom chatter
+    is_chatter, chatter_reason = is_irrelevant_classroom_chatter(transcript_window)
+    if is_chatter:
+        logger.info("Filtered non-educational classroom speech (%s): %s", chatter_reason, transcript_window[:80])
+        return {"ok": True, "skipped": True, "reason": chatter_reason}
+
     # Check session memory for active topic continuity
     existing_topics = (
         db.query(LectureTopic)
@@ -505,11 +517,16 @@ async def process_transcript_window(
         )
         return {"ok": False, "error": val_err}
 
-    # Anti-premature scope enforcement: remove un-taught upcoming syllabus subtopics
+    # Anti-premature scope & strict teacher-grounding enforcement
     sanitized_dict = sanitize_premature_content(
         validated.model_dump(),
         forbidden_upcoming_concepts=guardrail["forbidden_upcoming_concepts"],
         transcript_window=transcript_window,
+    )
+    sanitized_dict = enforce_teacher_grounding(
+        sanitized_dict,
+        transcript_window=transcript_window,
+        rolling_history=rolling_history,
     )
     validated = StructuredContentPayload.model_validate(sanitized_dict)
 
@@ -543,43 +560,79 @@ async def process_transcript_window(
     content_approval = "pending_review" if session.require_teacher_approval else "approved"
     primary_concept_id = alignment_res.get("primary_concept_id")
 
-    # Incremental section enrichment: extend active same-concept board when intent stays within explanation/definition
-    matching_existing: GeneratedContent | None = None
-    if primary_concept_id and previous_contents:
-        for prev in reversed(previous_contents):
-            if (
-                prev.concept_id == primary_concept_id
-                and prev.content_type == validated.content_type
-                and validated.content_type in ("definition", "explanation")
-                and len(prev.bullet_points or []) < 5
-                and len(prev.explanation or "") < 260
-            ):
-                matching_existing = prev
-                break
+    # Persistent lecture-level concept tracking & semantic duplicate prevention
+    resolution = resolve_lecture_concept_action(
+        db=db,
+        session_id=session.id,
+        validated=validated,
+        primary_concept_id=primary_concept_id,
+        transcript_window=transcript_window,
+        transcript_segment_id=transcript_segment_id,
+        timestamp_sec=timestamp_sec,
+    )
+
+    if resolution.action == "UNRELATED":
+        return {"ok": True, "skipped": True, "reason": "meta_or_unrelated_output"}
+
+    if resolution.action == "REPEATED_EXPLANATION" and resolution.existing_content is not None:
+        record_concept_state_entry(
+            db=db,
+            session_id=session.id,
+            content_row=resolution.existing_content,
+            concept_id=primary_concept_id,
+            status=resolution.concept_state.concept_status if resolution.concept_state else "explained",
+            transcript_segment_id=transcript_segment_id,
+            transcript_window=transcript_window,
+            timestamp_sec=timestamp_sec,
+            existing_state=resolution.concept_state,
+        )
+        db.commit()
+        return {
+            "ok": True,
+            "skipped": True,
+            "action": "REPEATED_EXPLANATION",
+            "existing_content_id": resolution.existing_content.id,
+            "similarity": resolution.similarity,
+        }
+
+    matching_existing = resolution.existing_content if resolution.action in ("CONTINUATION", "ADDITIONAL_EXAMPLE") else None
 
     if matching_existing is not None:
         content_row = matching_existing
-        if validated.explanation and validated.explanation not in (content_row.explanation or ""):
+        if resolution.novel_explanation:
             content_row.explanation = (
-                f"{content_row.explanation}\n\n{validated.explanation}".strip()
+                f"{content_row.explanation}\n\n{resolution.novel_explanation}".strip()
                 if content_row.explanation
-                else validated.explanation
+                else resolution.novel_explanation
             )
-        existing_bullets = list(content_row.bullet_points or [])
-        for b in validated.bullet_points:
-            if b not in existing_bullets:
-                existing_bullets.append(b)
-        content_row.bullet_points = existing_bullets
-        existing_defs = list(content_row.definitions or [])
-        seen_terms = {str(d.get("term", "")).lower() for d in existing_defs}
-        for d in validated.definitions:
-            if d.term.lower() not in seen_terms:
-                existing_defs.append(d.model_dump())
-        content_row.definitions = existing_defs
+        if resolution.novel_bullets:
+            existing_bullets = list(content_row.bullet_points or [])
+            content_row.bullet_points = (existing_bullets + resolution.novel_bullets)[:6]
+        if resolution.novel_definitions:
+            existing_defs = list(content_row.definitions or [])
+            content_row.definitions = existing_defs + resolution.novel_definitions
+        if resolution.novel_examples:
+            existing_ex = list(content_row.examples or [])
+            content_row.examples = (existing_ex + resolution.novel_examples)[:3]
+        if validated.formula and not content_row.formula:
+            content_row.formula = validated.formula.model_dump()
+        if validated.comparison_data and not content_row.comparison_data:
+            content_row.comparison_data = validated.comparison_data.model_dump()
         if viz_dict and viz_dict.get("code") and not content_row.visualization:
             content_row.visualization = viz_dict
         content_row.timestamp_sec = timestamp_sec
         db.flush()
+        record_concept_state_entry(
+            db=db,
+            session_id=session.id,
+            content_row=content_row,
+            concept_id=primary_concept_id,
+            status="example_added" if resolution.action == "ADDITIONAL_EXAMPLE" else "extended",
+            transcript_segment_id=transcript_segment_id,
+            transcript_window=transcript_window,
+            timestamp_sec=timestamp_sec,
+            existing_state=resolution.concept_state,
+        )
     else:
         order_idx = len(previous_contents)
         content_row = GeneratedContent(
@@ -607,6 +660,16 @@ async def process_transcript_window(
         )
         db.add(content_row)
         db.flush()
+        record_concept_state_entry(
+            db=db,
+            session_id=session.id,
+            content_row=content_row,
+            concept_id=primary_concept_id,
+            status="introduced",
+            transcript_segment_id=transcript_segment_id,
+            transcript_window=transcript_window,
+            timestamp_sec=timestamp_sec,
+        )
 
     if viz_dict and viz_dict.get("code"):
         db.add(

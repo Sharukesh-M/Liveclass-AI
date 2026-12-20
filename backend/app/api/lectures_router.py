@@ -47,7 +47,11 @@ from app.memory.session_cache import session_cache
 from app.ocr.screen_ocr import screen_ocr
 from app.reports.generator import build_lecture_report_data
 from app.speaker.verifier import verify_teacher_speaker
-from app.stt.whisper_engine import deduplicate_overlap_transcript, stt_engine
+from app.stt.whisper_engine import (
+    apply_contextual_vocabulary_correction,
+    deduplicate_overlap_transcript,
+    stt_engine,
+)
 from app.utils.metrics import record_latency
 from app.websocket.manager import ws_manager
 
@@ -194,6 +198,7 @@ def get_lecture_detail(session_id: str, db: Session = Depends(get_db)):
             "display_text": t.corrected_text or t.original_text,
             "speaker_label": t.speaker_label,
             "speaker_confidence": t.speaker_confidence,
+            "stt_confidence": getattr(t, "stt_confidence", 0.0) or 0.0,
             "is_uncertain": t.is_uncertain,
             "is_corrected": t.is_corrected,
             "language": t.language,
@@ -364,6 +369,41 @@ async def _maybe_handle_voice_screen_command(
     }
 
 
+def _build_session_stt_vocabulary(db: Session, session: LectureSession) -> tuple[str, list[str], str]:
+    """Builds subject/syllabus initial prompt and domain vocabulary terms for STT accuracy."""
+    terms: list[str] = []
+    subject_name = ""
+    if session.subject_id:
+        subj = db.query(Subject).filter(Subject.id == session.subject_id).first()
+        if subj:
+            subject_name = subj.name
+            terms.append(subj.name)
+        concepts = (
+            db.query(ConceptNode)
+            .filter(ConceptNode.subject_id == session.subject_id)
+            .limit(40)
+            .all()
+        )
+        for cn in concepts:
+            if cn.title:
+                terms.append(cn.title)
+            for kw in (cn.keywords or [])[:4]:
+                if isinstance(kw, str) and len(kw) >= 3:
+                    terms.append(kw)
+    if session.title:
+        terms.append(session.title)
+    if session.chapter:
+        terms.append(session.chapter)
+    dedup_terms = list(dict.fromkeys(t.strip() for t in terms if t and t.strip()))[:35]
+    prompt = (
+        f"Academic classroom lecture on {subject_name or session.title}. "
+        f"Key technical terms: {', '.join(dedup_terms[:18])}."
+        if dedup_terms
+        else "Academic university lecture with technical and mathematical terms."
+    )
+    return prompt, dedup_terms, subject_name
+
+
 async def process_lecture_audio_samples(
     db: Session,
     session: LectureSession,
@@ -372,6 +412,8 @@ async def process_lecture_audio_samples(
     start_sec: float,
     end_sec: float,
 ) -> dict[str, Any]:
+    if session.status == "completed":
+        return {"processed": False, "has_speech": False, "ignored": True, "reason": "session_completed"}
     """
     Shared audio verification pipeline used across Laptop Mic, External Mic, and Wireless Phone Mic:
     Audio Input -> Noise Suppression & VAD -> Registered Teacher Verification
@@ -572,8 +614,15 @@ async def process_lecture_audio_samples(
     )
 
     stt_samples = speaker_res.filtered_teacher_samples if speaker_res.filtered_teacher_samples is not None else cleaned
+    stt_prompt, domain_terms, subj_name = _build_session_stt_vocabulary(db, session)
     stt_t0 = time.perf_counter()
-    stt_res = await asyncio.to_thread(stt_engine.transcribe, stt_samples, 16000, language=session.language)
+    stt_res = await asyncio.to_thread(
+        stt_engine.transcribe,
+        stt_samples,
+        16000,
+        language=session.language,
+        initial_prompt=stt_prompt,
+    )
     record_latency(db, "stt", (time.perf_counter() - stt_t0) * 1000.0, session.id)
     if not stt_res.available:
         return {
@@ -605,14 +654,23 @@ async def process_lecture_audio_samples(
             "verification_status": verification_status,
         }
 
+    corrected_text, was_corrected, _ = apply_contextual_vocabulary_correction(
+        deduped,
+        domain_terms=domain_terms,
+        subject_hint=f"{subj_name} {session.title} {session.chapter}",
+    )
+
     seg = TranscriptSegment(
         session_id=session.id,
         chunk_index=chunk_index,
         start_sec=start_sec,
         end_sec=end_sec,
         original_text=deduped,
+        corrected_text=corrected_text if was_corrected else "",
+        is_corrected=was_corrected,
         speaker_label=speaker_res.speaker_label,
         speaker_confidence=speaker_res.confidence,
+        stt_confidence=stt_res.confidence,
         is_uncertain=speaker_res.is_uncertain,
         language=stt_res.language,
     )
@@ -620,26 +678,30 @@ async def process_lecture_audio_samples(
     db.commit()
     db.refresh(seg)
 
+    effective_text = seg.corrected_text or seg.original_text
     seg_payload = {
         "id": seg.id,
         "chunk_index": seg.chunk_index,
         "start_sec": seg.start_sec,
         "end_sec": seg.end_sec,
         "original_text": seg.original_text,
-        "display_text": seg.original_text,
+        "corrected_text": seg.corrected_text,
+        "display_text": effective_text,
+        "is_corrected": seg.is_corrected,
         "speaker_label": seg.speaker_label,
         "speaker_confidence": seg.speaker_confidence,
+        "stt_confidence": seg.stt_confidence,
         "is_uncertain": seg.is_uncertain,
     }
     await ws_manager.emit(session.id, "transcript_update", seg_payload)
 
     generated = None
     if speaker_res.speaker_label == "teacher":
-        cmd_res = await _maybe_handle_voice_screen_command(db, session, deduped)
+        cmd_res = await _maybe_handle_voice_screen_command(db, session, effective_text)
         if cmd_res is not None:
             generated = cmd_res
         else:
-            should_run, window_text = should_trigger_generation(session.id, deduped)
+            should_run, window_text = should_trigger_generation(session.id, effective_text)
             if should_run:
                 generated = await process_transcript_window(
                     db, session, window_text, end_sec, transcript_segment_id=seg.id
@@ -667,6 +729,8 @@ async def ingest_audio_chunk(
     session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Lecture session not found.")
+    if session.status == "completed":
+        return {"processed": False, "ignored": True, "reason": "session_completed"}
 
     raw = await file.read()
     try:
@@ -687,6 +751,8 @@ async def ingest_transcript_text(
     session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Lecture session not found.")
+    if session.status == "completed":
+        return {"processed": False, "ignored": True, "reason": "session_completed"}
 
     last_seg = (
         db.query(TranscriptSegment)

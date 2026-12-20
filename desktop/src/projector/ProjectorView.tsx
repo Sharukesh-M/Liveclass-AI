@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Eye, EyeOff, Maximize2, Minimize2, Shrink, ZoomIn, ZoomOut } from 'lucide-react';
 import { useLectureSocket } from '@/hooks/useLectureSocket';
 import type { LayoutTemplateKind } from '@/layouts/idle/engine';
 import { IDLEBoardComposer } from '@/layouts/idle/IDLEBoardComposer';
@@ -26,6 +27,10 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
   const [layoutFrozen, setLayoutFrozen] = useState(false);
   const [activeBoardIndex, setActiveBoardIndex] = useState<number | undefined>(undefined);
   const [manualOverrides, setManualOverrides] = useState<Record<string, LayoutTemplateKind>>({});
+  const [localZoom, setLocalZoom] = useState<number | null>(null);
+  const [fitToScreen, setFitToScreen] = useState(true);
+  const [cleanPresentation, setCleanPresentation] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const lastLocalSwitchRef = useRef<number>(0);
 
   useEffect(() => {
@@ -127,35 +132,109 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
   });
 
   const screenState = document?.screen_state;
-  const projectorZoom = Math.max(0.85, Math.min(1.25, Number(screenState?.zoom_level || 1.0)));
+  const baseZoom = localZoom ?? Number(screenState?.zoom_level || 1.0);
+  const projectorZoom = Math.max(0.75, Math.min(1.4, baseZoom));
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!window.document.fullscreenElement) {
+        await window.document.documentElement.requestFullscreen?.();
+        setIsFullscreen(true);
+      } else {
+        await window.document.exitFullscreen?.();
+        setIsFullscreen(false);
+      }
+    } catch {
+      // Ignore if Electron window manages fullscreen natively
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-white via-white to-brand-blush/40 px-6 py-5 text-ink-primary">
-      <div className="mx-auto max-w-[1440px]">
-        {/* Clean Minimal Projector Masthead */}
-        <div className="mb-6 flex items-center justify-between border-b border-brand-teaRose/50 pb-3 text-xs text-ink-muted">
-          <div className="flex items-center gap-2">
-            <span className="inline-block h-2.5 w-2.5 rounded-full bg-brand-roseGold" />
-            <span className="font-display font-bold tracking-wide text-ink-primary">
-              LIVECLASS AI · Smart Digital Board
-            </span>
-            {screenState?.focused_concept_title && (
-              <span className="rounded-full bg-brand-blush px-2.5 py-0.5 text-[11px] font-semibold text-brand-roseGold border border-brand-teaRose/50">
-                Focus: {screenState.focused_concept_title}
+    <div
+      data-testid="clean-projector-view"
+      className="min-h-screen bg-[#111A17] px-5 py-4 text-[#F4F7F2] flex flex-col"
+    >
+      <div className={`mx-auto w-full ${fitToScreen ? 'max-w-[1460px]' : 'max-w-none'} flex-1 flex flex-col`}>
+        {/* Ultra-Clean Presentation Bar (can be hidden completely via Clean Presentation toggle) */}
+        {!cleanPresentation ? (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#C7D2CC]">
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2 w-2 rounded-full bg-[#F6A6BC]" />
+              <span className="font-display font-semibold tracking-wide text-[#F4F7F2]">
+                LIVECLASS AI · Smart Digital Board
               </span>
-            )}
+              {document?.metadata?.institution_name && (
+                <span className="text-[#93C5FD]/80">· {document.metadata.institution_name}</span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setLocalZoom((z) => Math.max(0.75, Number(((z ?? projectorZoom) - 0.1).toFixed(2))))}
+                className="rounded-lg border border-white/15 bg-white/5 p-1.5 hover:bg-white/15"
+                title="Zoom Out"
+                aria-label="Projector zoom out"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="px-1 font-mono text-[11px]">{Math.round(projectorZoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={() => setLocalZoom((z) => Math.min(1.4, Number(((z ?? projectorZoom) + 0.1).toFixed(2))))}
+                className="rounded-lg border border-white/15 bg-white/5 p-1.5 hover:bg-white/15"
+                title="Zoom In"
+                aria-label="Projector zoom in"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFitToScreen((f) => !f);
+                  setLocalZoom(1.0);
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] ${
+                  fitToScreen ? 'border-[#93C5FD]/50 bg-white/10 text-[#93C5FD]' : 'border-white/15 bg-white/5'
+                }`}
+                title="Fit to screen"
+              >
+                <Shrink className="h-3.5 w-3.5" />
+                Fit
+              </button>
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-[11px] hover:bg-white/15"
+                title="Toggle Fullscreen"
+              >
+                {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                Fullscreen
+              </button>
+              <button
+                type="button"
+                onClick={() => setCleanPresentation(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-[11px] hover:bg-white/15"
+                title="Hide presentation bar"
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                Clean Mode
+              </button>
+            </div>
           </div>
-          <div>
-            {document?.metadata?.institution_name && (
-              <span className="font-medium text-brand-roseGold">
-                {document.metadata.institution_name}
-              </span>
-            )}
+        ) : (
+          <div className="mb-2 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setCleanPresentation(false)}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-black/40 px-2 py-0.5 text-[10px] text-white/70 hover:text-white"
+            >
+              <Eye className="h-3 w-3" /> Show Controls
+            </button>
           </div>
-        </div>
+        )}
 
         <div
-          className="transition-transform duration-300 origin-top"
+          className="transition-transform duration-300 origin-top flex-1"
           style={{ transform: `scale(${projectorZoom})` }}
         >
           <IDLEBoardComposer
@@ -174,14 +253,14 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
           />
 
           {screenState?.show_textbook_figure && (document?.textbook_figures?.length || 0) > 0 && (
-            <div className="mt-5 rounded-2xl border border-brand-teaRose bg-white p-4 shadow-card">
-              <div className="mb-2 text-xs font-bold uppercase tracking-wider text-brand-roseGold">
-                Original Textbook Reference Figures (Verified Source)
+            <div className="mt-5 rounded-2xl border border-[#757D79] bg-[#182420] p-4">
+              <div className="mb-2 text-xs font-bold uppercase tracking-wider text-[#93C5FD]">
+                Textbook Reference Figure
               </div>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {document!.textbook_figures!.slice(0, 2).map((fig) => (
-                  <div key={fig.id} className="rounded-xl border border-brand-teaRose/50 bg-brand-blush/20 p-3">
-                    <div className="text-[11px] font-semibold text-ink-primary mb-1.5">
+                  <div key={fig.id} className="rounded-xl border border-white/15 bg-black/25 p-3">
+                    <div className="text-[11px] font-semibold text-[#F4F7F2] mb-1.5">
                       {fig.figure_label} · Page {fig.page_number}
                     </div>
                     <img
@@ -189,7 +268,7 @@ export const ProjectorView: React.FC<ProjectorViewProps> = ({ initialSessionId }
                       alt={fig.caption || fig.figure_label}
                       className="max-h-56 w-full object-contain rounded-lg bg-white p-1"
                     />
-                    {fig.caption && <p className="mt-1.5 text-[11px] text-ink-secondary">{fig.caption}</p>}
+                    {fig.caption && <p className="mt-1.5 text-[11px] text-[#C7D2CC]">{fig.caption}</p>}
                   </div>
                 ))}
               </div>

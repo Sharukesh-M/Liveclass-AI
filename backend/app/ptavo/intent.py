@@ -324,3 +324,67 @@ def sanitize_premature_content(
     ]
 
     return cleaned
+
+
+def enforce_teacher_grounding(
+    content_dict: dict[str, Any],
+    transcript_window: str,
+    rolling_history: list[str] | None = None,
+) -> dict[str, Any]:
+    """
+    Ensures generated definitions, examples, and bullet points are grounded in what the
+    authenticated teacher actually explained rather than untaught concepts pulled from
+    textbook passages or LLM parametric knowledge. Also deduplicates bullet points.
+    """
+    corpus = f"{' '.join((rolling_history or [])[-3:])} {transcript_window}".lower()
+    corpus_tokens = set(re.findall(r"[a-z0-9]{3,}", corpus))
+    if not corpus_tokens:
+        return content_dict
+
+    cleaned = dict(content_dict)
+
+    # 1. Keep definitions only when the term is genuinely supported by teacher speech
+    #    (single-word term: token in corpus; multi-word term: at least all/majority of its tokens in corpus,
+    #    so "HTML DOCTYPE" or "CSS Specificity" cannot slip through merely because "HTML" or "CSS" was spoken)
+    kept_defs = []
+    for d in cleaned.get("definitions") or []:
+        term = str(d.get("term") or "").strip()
+        term_tokens = {w for w in re.findall(r"[a-z0-9]{3,}", term.lower()) if w not in {"the", "and", "for", "with"}}
+        if not term_tokens:
+            kept_defs.append(d)
+        elif len(term_tokens) == 1 and (term_tokens & corpus_tokens):
+            kept_defs.append(d)
+        elif len(term_tokens) >= 2 and len(term_tokens & corpus_tokens) >= max(2, (len(term_tokens) + 1) // 2):
+            kept_defs.append(d)
+    cleaned["definitions"] = kept_defs
+
+    # 2. Keep examples only when grounded in teacher speech
+    kept_examples = []
+    for ex in cleaned.get("examples") or []:
+        prob = str(ex.get("problem") or "").strip()
+        p_tokens = {w for w in re.findall(r"[a-z0-9]{3,}", prob.lower()) if w not in {"example", "using", "with", "for"}}
+        if not p_tokens or (p_tokens & corpus_tokens):
+            kept_examples.append(ex)
+    cleaned["examples"] = kept_examples
+
+    # 3. Deduplicate bullet_points by normalized token Jaccard similarity
+    dedup_bullets: list[str] = []
+    seen_token_sets: list[set[str]] = []
+    for b in cleaned.get("bullet_points") or []:
+        b_str = str(b).strip()
+        if not b_str:
+            continue
+        b_tokens = set(re.findall(r"[a-z0-9]{3,}", b_str.lower()))
+        is_dup = False
+        for prev_set in seen_token_sets:
+            if b_tokens and prev_set:
+                jaccard = len(b_tokens & prev_set) / float(len(b_tokens | prev_set))
+                if jaccard >= 0.72:
+                    is_dup = True
+                    break
+        if not is_dup:
+            dedup_bullets.append(b_str)
+            seen_token_sets.append(b_tokens)
+    cleaned["bullet_points"] = dedup_bullets
+
+    return cleaned

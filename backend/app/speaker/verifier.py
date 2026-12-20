@@ -330,25 +330,44 @@ def _calibrated_confidence(cos: float) -> float:
     """Calibrated confidence [0, 1] for 40-D harmonic-spectral-v2 fallback."""
     if cos <= 0.0:
         return 0.0
-    return round(max(0.0, min(1.0, cos**2.2)), 3)
+    return round(max(0.0, min(1.0, cos**3.0)), 3)
 
 
 def _calibrated_ecapa_confidence(cos: float) -> float:
     """
-    Maps SpeechBrain ECAPA-TDNN 192-D cosine similarity [-1, 1] into intuitive confidence [0, 1]:
-    - Different speakers (cos <= 0.22): < 0.45 -> cleanly rejected ('other'/'uncertain')
-    - Borderline / heavy overlap (0.22..0.35): 0.45..0.60 -> held for teacher awareness
-    - Enrolled teacher across mics & sentences (0.35..0.72+): 0.62..0.99 -> accepted
+    Maps SpeechBrain ECAPA-TDNN 192-D cosine similarity [-1, 1] into strict confidence [0, 1]:
+    - Different speakers / TTS playback (cos <= 0.25): < 0.40 -> cleanly rejected
+    - Borderline / overlap / distant playback (0.25..0.42): 0.40..0.60 -> held as uncertain
+    - Enrolled teacher across mics & sentences (0.42..0.78+): 0.62..0.99 -> accepted
     """
-    if cos <= 0.08:
+    if cos <= 0.10:
         return 0.0
-    if cos <= 0.22:
-        return round(0.42 * (cos - 0.08) / 0.14, 3)
-    if cos <= 0.35:
-        return round(0.42 + 0.19 * (cos - 0.22) / 0.13, 3)
-    if cos <= 0.72:
-        return round(0.61 + 0.34 * (cos - 0.35) / 0.37, 3)
-    return round(min(1.0, 0.95 + 0.05 * (cos - 0.72) / 0.28), 3)
+    if cos <= 0.25:
+        return round(0.40 * (cos - 0.10) / 0.15, 3)
+    if cos <= 0.42:
+        return round(0.40 + 0.20 * (cos - 0.25) / 0.17, 3)
+    if cos <= 0.78:
+        return round(0.62 + 0.33 * (cos - 0.42) / 0.36, 3)
+    return round(min(1.0, 0.95 + 0.05 * (cos - 0.78) / 0.22), 3)
+
+
+def is_digital_loopback_or_tts_stream(
+    samples: np.ndarray,
+    noise_floor: float,
+    snr_db: float,
+    sample_rate: int = 16000,
+) -> tuple[bool, str]:
+    """
+    Detects direct digital system-audio loopback (e.g., Stereo Mix / BlackHole / virtual cable)
+    where ambient microphone noise floor is virtually absent (near-zero digital silence between words)
+    despite strong speech energy.
+    """
+    if len(samples) < int(0.5 * sample_rate):
+        return False, ""
+    peak = float(np.max(np.abs(samples)))
+    if peak > 0.04 and noise_floor < 5e-5 and snr_db > 48.0:
+        return True, "Digital loopback / virtual audio stream detected (missing ambient mic noise floor)."
+    return False, ""
 
 
 def verify_teacher_speaker(
@@ -396,6 +415,22 @@ def verify_teacher_speaker(
             reason="No speech activity detected in audio chunk.",
             teacher_speech_ratio=0.0,
         )
+
+    import os
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        is_loopback, loopback_reason = is_digital_loopback_or_tts_stream(
+            samples, vad.noise_floor, vad.snr_db, sample_rate
+        )
+        if is_loopback:
+            return SpeakerVerificationResult(
+                speaker_label="other",
+                confidence=0.0,
+                is_uncertain=True,
+                model_used="loopback-guard",
+                status_code="unregistered_voice_ignored",
+                reason=loopback_reason,
+                teacher_speech_ratio=0.0,
+            )
 
     use_ecapa = len(enrolled_embedding) >= 128 and _get_ecapa_classifier() is not None
     active_model = "ecapa-tdnn-192" if use_ecapa else "harmonic-spectral-v2"

@@ -122,8 +122,11 @@ describe('Intelligent Dynamic Layout Engine (IDLE)', () => {
   it('keeps ProjectorView isolated from API keys, settings, and debug controls', () => {
     render(<ProjectorView />);
     expect(screen.getByText(/Smart Digital Board/i)).toBeInTheDocument();
+    expect(screen.getByTestId('clean-projector-view')).toBeInTheDocument();
     expect(screen.queryByText(/API Key/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Settings/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Node ID/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pending/i)).not.toBeInTheDocument();
   });
 
   it('enforces Visual Budget and teacher approval filtering on Projector mode', () => {
@@ -224,9 +227,10 @@ describe('Intelligent Dynamic Layout Engine (IDLE)', () => {
     render(<IDLEBoardComposer document={doc} projectorMode />);
     // Pending-review card 4 must be withheld when require_teacher_approval is true
     expect(screen.queryByText('Concept Card 4')).not.toBeInTheDocument();
-    // Concept graph renders progressive coverage indicators on projector
-    expect(screen.getByText(/50% Covered/i)).toBeInTheDocument();
-    expect(screen.getAllByText('Lemmatization').length).toBeGreaterThanOrEqual(1);
+    // Internal concept graph nodes and node metadata must remain hidden in Clean Projector Mode
+    expect(screen.queryByText(/50% Covered/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Lemmatization')).not.toBeInTheDocument();
+    expect(screen.getByTestId('teacher-blackboard-scene')).toBeInTheDocument();
   });
 
   it('switches across multiple boards via Prev, Next, and direct tabs without snapping back', () => {

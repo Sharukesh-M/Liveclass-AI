@@ -159,12 +159,11 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
             uploaded textbooks, structured visuals will compose here automatically.
           </p>
         </div>
-        {document?.concept_graph && document.concept_graph.total_concepts > 0 && (
+        {!projectorMode && document?.concept_graph && document.concept_graph.total_concepts > 0 && (
           <ConceptGraphPanel
             graph={document.concept_graph}
             activeConceptId={activeConceptId}
-            projectorMode={projectorMode}
-            maxVisibleNodes={projectorMode ? 6 : 8}
+            maxVisibleNodes={8}
           />
         )}
       </div>
@@ -176,42 +175,23 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
 
   return (
     <div id="idle-active-board-capture" ref={boardContainerRef} className="flex flex-col gap-4 w-full">
-      {/* Main Topic Header + Board Navigation */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-brand-teaRose/60 pb-4">
-        <div className="text-center sm:text-left flex-1 min-w-[200px]">
-          <div className="text-xs font-semibold uppercase tracking-widest text-brand-roseGold">
-            {document.metadata.subject_code ? `${document.metadata.subject_code} · ` : ''}
-            {document.metadata.subject_name || 'Live Lecture'}
+      {/* Board Navigation & Style Controls (kept minimal & free of internal nodes on Projector) */}
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-2">
+        {!projectorMode && (
+          <div className="text-center sm:text-left flex-1 min-w-[200px]">
+            <div className="text-xs font-semibold uppercase tracking-widest text-brand-roseGold">
+              {document.metadata.subject_code ? `${document.metadata.subject_code} · ` : ''}
+              {document.metadata.subject_name || 'Live Lecture'}
+            </div>
+            <h2 className="font-display font-bold text-ink-primary mt-0.5 text-2xl">
+              {currentPage.topic}
+            </h2>
           </div>
-          <h2
-            className={`font-display font-bold text-ink-primary mt-0.5 ${
-              projectorMode ? 'text-4xl text-center' : 'text-2xl'
-            }`}
-          >
-            {currentPage.topic}
-          </h2>
-        </div>
+        )}
 
-        {/* Page navigation + Visual Budget Toggle */}
-        <div className="flex flex-wrap items-center gap-2">
-          {projectorMode && budgetResult.collapsedEarlier.length > 0 && pages.length > budgetPillLimit && (
-            <button
-              type="button"
-              onClick={() => setShowCollapsedEarlier((s) => !s)}
-              className="inline-flex items-center gap-1 rounded-lg border border-brand-teaRose bg-white px-2.5 py-1 text-xs font-medium text-brand-roseGold hover:bg-brand-blush"
-            >
-              {showCollapsedEarlier ? (
-                <>
-                  <ChevronUp className="h-3.5 w-3.5" /> Focus Budget
-                </>
-              ) : (
-                <>
-                  <ChevronDown className="h-3.5 w-3.5" /> All {pages.length} Boards
-                </>
-              )}
-            </button>
-          )}
-          {layoutFrozen && (
+        {/* Page navigation */}
+        <div className={`flex flex-wrap items-center gap-2 ${projectorMode ? 'ml-auto' : ''}`}>
+          {!projectorMode && layoutFrozen && (
             <span className="inline-flex items-center gap-1 rounded-full bg-brand-blush px-2.5 py-1 text-xs font-medium text-brand-roseGold border border-brand-teaRose">
               <Lock className="h-3 w-3" /> Frozen
             </span>
@@ -271,45 +251,51 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
         </div>
       </div>
 
-      {/* Direct Board Switcher Strip */}
-      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Lecture visualization boards">
-        <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted mr-1">
-          <Layers className="h-3.5 w-3.5 text-brand-roseGold" />
-          Boards:
-        </span>
-        {visibleBoardIndices.map((idx) => {
-          const p = pages[idx];
-          const isActive = idx === safeIdx;
-          const pillTitle = p.sections[0]?.section?.title || p.topic;
-          return (
+      {/* Direct Board Switcher Strip (Teacher control view; hidden on projector unless multiple boards) */}
+      {(!projectorMode || pages.length > 1) && (
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Lecture visualization boards">
+          {!projectorMode && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted mr-1">
+              <Layers className="h-3.5 w-3.5 text-brand-roseGold" />
+              Boards:
+            </span>
+          )}
+          {visibleBoardIndices.map((idx) => {
+            const p = pages[idx];
+            const isActive = idx === safeIdx;
+            const pillTitle = p.sections[0]?.section?.title || p.topic;
+            return (
+              <button
+                key={`board-pill-${idx}`}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => selectBoard(idx)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-medium transition-all ${
+                  isActive
+                    ? 'border-brand-roseGold bg-brand-roseGold text-white shadow-sm'
+                    : projectorMode
+                      ? 'border-white/20 bg-white/10 text-white/80 hover:bg-white/20'
+                      : 'border-brand-teaRose/70 bg-white text-ink-secondary hover:bg-brand-blush hover:text-ink-primary'
+                }`}
+                title={`${p.topic} — ${pillTitle}`}
+              >
+                <span className="font-mono text-[11px] opacity-85">{idx + 1}.</span>
+                <span className="max-w-[170px] truncate">{pillTitle}</span>
+              </button>
+            );
+          })}
+          {pages.length > 1 && safeIdx < pages.length - 1 && (
             <button
-              key={`board-pill-${idx}`}
               type="button"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => selectBoard(idx)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-medium transition-all ${
-                isActive
-                  ? 'border-brand-roseGold bg-brand-roseGold text-white shadow-sm'
-                  : 'border-brand-teaRose/70 bg-white text-ink-secondary hover:bg-brand-blush hover:text-ink-primary'
-              }`}
-              title={`${p.topic} — ${pillTitle}`}
+              onClick={() => selectBoard(pages.length - 1)}
+              className="ml-auto rounded-lg border border-brand-roseGold/50 bg-brand-blush px-2.5 py-1 text-[11px] font-semibold text-brand-roseGold hover:bg-brand-teaRose/40"
             >
-              <span className="font-mono text-[11px] opacity-85">{idx + 1}.</span>
-              <span className="max-w-[170px] truncate">{pillTitle}</span>
+              Jump to Latest (Board {pages.length})
             </button>
-          );
-        })}
-        {pages.length > 1 && safeIdx < pages.length - 1 && (
-          <button
-            type="button"
-            onClick={() => selectBoard(pages.length - 1)}
-            className="ml-auto rounded-lg border border-brand-roseGold/50 bg-brand-blush px-2.5 py-1 text-[11px] font-semibold text-brand-roseGold hover:bg-brand-teaRose/40"
-          >
-            Jump to Latest (Board {pages.length})
-          </button>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       {/* Teacher-Style Blackboard (default) or Structured Card Notes */}
       <div className="space-y-4" data-board-title={boardTitle}>
@@ -342,15 +328,6 @@ export const IDLEBoardComposer: React.FC<IDLEBoardComposerProps> = ({
         )}
       </div>
 
-      {/* Progressive SA-PCG Concept Graph Status Strip on Projector */}
-      {projectorMode && document.concept_graph && document.concept_graph.total_concepts > 0 && (
-        <ConceptGraphPanel
-          graph={document.concept_graph}
-          activeConceptId={activeConceptId}
-          projectorMode
-          maxVisibleNodes={6}
-        />
-      )}
     </div>
   );
 };

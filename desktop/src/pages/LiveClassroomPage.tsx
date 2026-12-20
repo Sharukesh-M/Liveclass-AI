@@ -482,9 +482,15 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
     }
   });
 
+  const isStoppedRef = useRef(false);
+
+  useEffect(() => {
+    isStoppedRef.current = false;
+  }, [sessionId]);
+
   const handleIncomingAudioChunk = useCallback(
     async (chunk: { chunkIndex: number; startSec: number; endSec: number; wavBlob: Blob }) => {
-      if (!session) return;
+      if (!session || isStoppedRef.current || session.status === 'completed') return;
       updateStage('audio', 'active', `Processing chunk #${chunk.chunkIndex + 1}...`);
       try {
         const res = await api.sendAudioChunk(
@@ -831,6 +837,7 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
 
   const handleStopLecture = async () => {
     if (!session || stopping) return;
+    isStoppedRef.current = true;
     setStopping(true);
     try {
       recorder.stop();
@@ -1124,11 +1131,16 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
                       {t.is_uncertain ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800">
                           <AlertTriangle className="h-3 w-3" />
-                          {t.speaker_label} ({Math.round(t.speaker_confidence * 100)}%)
+                          {t.speaker_label} (Voice {Math.round(t.speaker_confidence * 100)}%)
                         </span>
                       ) : (
-                        <span className="text-[11px] font-semibold text-brand-roseGold">
-                          Teacher ({Math.round(t.speaker_confidence * 100)}%)
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-brand-roseGold">
+                          <span>Teacher (Voice {Math.round(t.speaker_confidence * 100)}%)</span>
+                          {typeof t.stt_confidence === 'number' && t.stt_confidence > 0 && (
+                            <span className="rounded bg-brand-blush px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                              STT {Math.round(t.stt_confidence * 100)}%
+                            </span>
+                          )}
                         </span>
                       )}
                       <button

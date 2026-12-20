@@ -1,5 +1,6 @@
 import mermaid from 'mermaid';
 import { instance as vizInstance } from '@viz-js/viz';
+import { classifySectionForBlackboard } from '@/components/blackboard/compositionEngine';
 import { svgMarkupToPngDataUrl } from '@/components/visuals/DiagramRenderer';
 import type { BoardPage } from '@/layouts/idle/engine';
 import type { CanonicalLectureDocument, CanonicalSection } from '@/types/liveclass';
@@ -164,12 +165,21 @@ export async function renderBoardToPng(
   // Pass 1: Compute required vertical height accurately so zero content is clipped
   let yCursor = 164;
   for (const { section, decision } of board.sections) {
-    yCursor += 64; // card header + top/bottom card pad
+    const plan = classifySectionForBlackboard(section);
+    yCursor += 56;
     const diagImg = loadedDiagrams.get(section.id);
     const hasSideDiag = Boolean(diagImg && decision.splitDirection === 'side-by-side');
     const textColW = hasSideDiag ? Math.floor(contentW * 0.56) - 44 : contentW - 48;
 
     let textH = 0;
+    if (plan.kind === 'process_horizontal' && !diagImg) {
+      textH += 170;
+    } else if (plan.kind === 'process_vertical_stack' && !diagImg) {
+      textH += Math.max(120, (plan.structuralLayers?.length || 3) * 58 + 30);
+    } else if (plan.kind === 'diagram_structural_nesting' && !diagImg) {
+      textH += Math.max(120, (plan.nestingTree?.length || 3) * 54 + 40);
+    }
+
     if (section.definitions?.length) {
       mctx.font = '400 20px Inter, system-ui, sans-serif';
       for (const d of section.definitions) {
@@ -182,7 +192,7 @@ export async function renderBoardToPng(
       const lines = wrapTextLines(mctx, section.explanation, textColW);
       textH += lines.length * 30 + 16;
     }
-    if (section.bullet_points?.length) {
+    if (section.bullet_points?.length && plan.kind !== 'process_vertical_stack') {
       mctx.font = '400 20px Inter, system-ui, sans-serif';
       for (const pt of section.bullet_points) {
         const lines = wrapTextLines(mctx, pt, textColW - 26);
@@ -191,13 +201,13 @@ export async function renderBoardToPng(
       textH += 8;
     }
     if (section.formula?.latex) {
-      textH += 72 + (section.formula.explanation ? 34 : 0) + (section.formula.variables?.length || 0) * 26;
+      textH += 80 + (section.formula.explanation ? 34 : 0) + (section.formula.variables?.length || 0) * 28;
     }
     if (section.examples?.length) {
       mctx.font = '400 19px Inter, system-ui, sans-serif';
       for (const ex of section.examples) {
         const probLines = wrapTextLines(mctx, ex.problem, textColW - 28);
-        textH += 44 + probLines.length * 26 + (ex.steps?.length || 0) * 26 + (ex.final_answer ? 34 : 0);
+        textH += 44 + probLines.length * 26 + (ex.steps?.length || 0) * 26 + (ex.final_answer ? 36 : 0);
       }
     }
     if (section.comparison_data?.columns?.length) {
@@ -206,9 +216,9 @@ export async function renderBoardToPng(
 
     let diagH = 0;
     if (diagImg) {
-      const targetDiagW = hasSideDiag ? Math.floor(contentW * 0.40) : Math.min(contentW - 60, 1080);
+      const targetDiagW = hasSideDiag ? Math.floor(contentW * 0.42) : Math.min(contentW - 48, 1180);
       const scale = targetDiagW / Math.max(1, diagImg.naturalWidth || 800);
-      diagH = Math.min(520, Math.round((diagImg.naturalHeight || 450) * scale)) + 44;
+      diagH = Math.min(540, Math.round((diagImg.naturalHeight || 450) * scale)) + 44;
     }
 
     const bodyH = hasSideDiag ? Math.max(textH, diagH) : textH + diagH;
@@ -263,16 +273,21 @@ export async function renderBoardToPng(
   ctx.lineTo(width - padX, 122);
   ctx.stroke();
 
-  // Pass 2: Draw each section card faithfully
+  // Pass 2: Draw each section adaptively matching the live Teacher Blackboard
   let y = 148;
   for (const { section, decision } of board.sections) {
+    const plan = classifySectionForBlackboard(section);
     const diagImg = loadedDiagrams.get(section.id);
     const hasSideDiag = Boolean(diagImg && decision.splitDirection === 'side-by-side');
-    const innerPad = 28;
+    const innerPad = 24;
     const textColW = hasSideDiag ? Math.floor(contentW * 0.56) - innerPad * 2 : contentW - innerPad * 2;
+    const tx = padX + innerPad;
 
-    // Pre-calculate this section card height
+    // Pre-calculate this section height cleanly
     let cardContentH = 56;
+    if (plan.kind === 'process_horizontal' && !diagImg) cardContentH += 170;
+    if (plan.kind === 'process_vertical_stack' && !diagImg) cardContentH += Math.max(120, (plan.structuralLayers?.length || 3) * 58 + 30);
+    if (plan.kind === 'diagram_structural_nesting' && !diagImg) cardContentH += Math.max(120, (plan.nestingTree?.length || 3) * 54 + 40);
     if (section.definitions?.length) {
       ctx.font = '400 20px Inter, system-ui, sans-serif';
       for (const d of section.definitions) {
@@ -283,7 +298,7 @@ export async function renderBoardToPng(
       ctx.font = '400 21px Inter, system-ui, sans-serif';
       cardContentH += wrapTextLines(ctx, section.explanation, textColW).length * 30 + 14;
     }
-    if (section.bullet_points?.length) {
+    if (section.bullet_points?.length && plan.kind !== 'process_vertical_stack') {
       ctx.font = '400 20px Inter, system-ui, sans-serif';
       for (const pt of section.bullet_points) {
         cardContentH += wrapTextLines(ctx, pt, textColW - 26).length * 28 + 8;
@@ -291,7 +306,7 @@ export async function renderBoardToPng(
       cardContentH += 8;
     }
     if (section.formula?.latex) {
-      cardContentH += 72 + (section.formula.explanation ? 34 : 0) + (section.formula.variables?.length || 0) * 26;
+      cardContentH += 80 + (section.formula.explanation ? 30 : 0) + (section.formula.variables?.length || 0) * 26;
     }
     if (section.examples?.length) {
       ctx.font = '400 19px Inter, system-ui, sans-serif';
@@ -310,48 +325,133 @@ export async function renderBoardToPng(
     let diagDrawW = 0;
     let diagDrawH = 0;
     if (diagImg) {
-      diagDrawW = hasSideDiag ? Math.floor(contentW * 0.40) - 24 : Math.min(contentW - innerPad * 2, 1080);
+      diagDrawW = hasSideDiag ? Math.floor(contentW * 0.42) - 24 : Math.min(contentW - innerPad * 2, 1180);
       const scale = diagDrawW / Math.max(1, diagImg.naturalWidth || 800);
-      diagDrawH = Math.min(520, Math.round((diagImg.naturalHeight || 450) * scale));
+      diagDrawH = Math.min(540, Math.round((diagImg.naturalHeight || 450) * scale));
       diagDrawW = Math.round((diagImg.naturalWidth || 800) * (diagDrawH / Math.max(1, diagImg.naturalHeight || 450)));
     }
 
     const totalBodyH = hasSideDiag ? Math.max(cardContentH - 56, diagDrawH + 40) : cardContentH - 56 + (diagImg ? diagDrawH + 48 : 0);
     const cardH = Math.max(160, 68 + totalBodyH + innerPad);
 
-    drawRoundedRect(ctx, padX, y, contentW, cardH, 20, '#182420', '#5E6D67');
-
-    // Card header + layout template pill
-    ctx.font = '700 24px Manrope, Inter, system-ui, sans-serif';
+    // Draw natural underlined chalk section title (no repetitive rounded boxes around every board)
+    ctx.font = '700 26px Caveat, Manrope, Inter, sans-serif';
     ctx.fillStyle = '#93C5FD';
-    ctx.fillText(section.title || board.topic, padX + innerPad, y + 40);
-
-    const tplLabel = decision.template.replace('Layout', '');
-    ctx.font = '600 14px Inter, system-ui, sans-serif';
-    const tw = ctx.measureText(tplLabel).width + 24;
-    drawRoundedRect(ctx, width - padX - innerPad - tw, y + 18, tw, 30, 10, '#141F1B', '#F6A6BC');
-    ctx.fillStyle = '#F6A6BC';
-    ctx.fillText(tplLabel, width - padX - innerPad - tw + 12, y + 38);
+    ctx.fillText(section.title || board.topic, tx, y + 36);
+    const titleW = Math.min(textColW, ctx.measureText(section.title || board.topic).width + 14);
+    ctx.strokeStyle = '#F6A6BC';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(tx, y + 46);
+    ctx.lineTo(tx + titleW, y + 46);
+    ctx.stroke();
 
     let cy = y + 72;
-    const tx = padX + innerPad;
 
-    // Definitions (yellow chalk cloud/highlight frame)
+    // Adaptive fallback chalk vector diagrams when DOM SVG snapshot wasn't cached
+    if (!diagImg && plan.kind === 'process_horizontal' && (plan.processStages?.length || 0) > 0) {
+      const stages = (plan.processStages || []).slice(0, 5);
+      const stepW = Math.floor(textColW / stages.length);
+      stages.forEach((st, idx) => {
+        const sx = tx + idx * stepW;
+        const bw = Math.max(120, stepW - 36);
+        drawRoundedRect(ctx, sx, cy + 12, bw, 58, 10, '#182420', idx === 0 ? '#FDE68A' : '#F4F7F2');
+        ctx.font = '700 18px Inter, system-ui, sans-serif';
+        ctx.fillStyle = idx === 0 ? '#FDE68A' : '#F4F7F2';
+        ctx.fillText(`${idx + 1}. ${st.title.slice(0, 18)}`, sx + 12, cy + 47);
+        if (st.detail) {
+          ctx.font = '400 15px Inter, system-ui, sans-serif';
+          ctx.fillStyle = '#93C5FD';
+          ctx.fillText(st.detail.slice(0, 28), sx + 6, cy + 94);
+        }
+        if (idx < stages.length - 1) {
+          ctx.strokeStyle = '#F6A6BC';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(sx + bw + 4, cy + 41);
+          ctx.lineTo(sx + stepW - 6, cy + 41);
+          ctx.stroke();
+        }
+      });
+      cy += 134;
+    } else if (!diagImg && plan.kind === 'process_vertical_stack' && (plan.structuralLayers?.length || 0) > 0) {
+      const layers = (plan.structuralLayers || []).slice(0, 7);
+      layers.forEach((raw, idx) => {
+        const parts = raw.split(/[:\-–]/);
+        const lname = (parts[0] || raw).trim().slice(0, 28);
+        const lrole = parts.length > 1 ? parts.slice(1).join(':').trim().slice(0, 48) : '';
+        drawRoundedRect(ctx, tx, cy, 320, 38, 8, '#182420', idx === 0 ? '#F6A6BC' : '#93C5FD');
+        ctx.font = '700 17px Inter, system-ui, sans-serif';
+        ctx.fillStyle = '#F4F7F2';
+        ctx.fillText(lname, tx + 14, cy + 25);
+        if (lrole) {
+          ctx.strokeStyle = '#FDE68A';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(tx + 328, cy + 19);
+          ctx.lineTo(tx + 360, cy + 19);
+          ctx.stroke();
+          ctx.font = '400 16px Inter, system-ui, sans-serif';
+          ctx.fillStyle = '#FDE68A';
+          ctx.fillText(lrole, tx + 368, cy + 25);
+        }
+        cy += 52;
+      });
+      cy += 12;
+    } else if (!diagImg && plan.kind === 'diagram_structural_nesting' && (plan.nestingTree?.length || 0) > 0) {
+      const items = (plan.nestingTree || []).slice(0, 7);
+      items.forEach((it) => {
+        const nx = tx + it.depth * 36;
+        drawRoundedRect(ctx, nx, cy, 190, 36, 16, '#182420', it.depth === 0 ? '#F6A6BC' : '#FDE68A');
+        ctx.font = '700 17px monospace';
+        ctx.fillStyle = it.depth === 0 ? '#F6A6BC' : '#FDE68A';
+        ctx.fillText(it.tag, nx + 16, cy + 23);
+        ctx.strokeStyle = '#F6A6BC';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(nx + 196, cy + 18);
+        ctx.lineTo(tx + 310, cy + 18);
+        ctx.stroke();
+        ctx.font = '400 17px Inter, system-ui, sans-serif';
+        ctx.fillStyle = '#F4F7F2';
+        ctx.fillText(it.role, tx + 320, cy + 23);
+        cy += 50;
+      });
+      cy += 12;
+    }
+
+    // Definitions (circled term pill + natural chalk text for definition_natural; highlight frame for traces)
     if (section.definitions?.length) {
       for (const d of section.definitions) {
         ctx.font = '400 20px Inter, system-ui, sans-serif';
         const dLines = wrapTextLines(ctx, `${d.term}: ${d.definition}`, textColW - 24);
-        const boxH = 26 + dLines.length * 28;
-        drawRoundedRect(ctx, tx, cy, textColW, boxH, 12, '#141F1B', '#FDE68A');
-        ctx.font = '700 18px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#FDE68A';
-        ctx.fillText(d.term, tx + 14, cy + 24);
-        ctx.font = '400 19px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#F4F7F2';
-        dLines.forEach((ln, li) => {
-          ctx.fillText(ln, tx + 14, cy + 48 + li * 26);
-        });
-        cy += boxH + 12;
+        if (plan.kind === 'definition_natural') {
+          ctx.font = '700 19px Inter, system-ui, sans-serif';
+          const tw = Math.min(textColW - 20, ctx.measureText(d.term).width + 26);
+          drawRoundedRect(ctx, tx, cy, tw, 34, 16, '#141F1B', '#FDE68A');
+          ctx.fillStyle = '#FDE68A';
+          ctx.fillText(d.term, tx + 13, cy + 23);
+          ctx.font = '400 21px Inter, system-ui, sans-serif';
+          ctx.fillStyle = '#F4F7F2';
+          let dy = cy + 44;
+          for (const ln of wrapTextLines(ctx, d.definition, textColW - 10)) {
+            ctx.fillText(ln, tx + 6, dy);
+            dy += 28;
+          }
+          cy = dy + 10;
+        } else {
+          const boxH = 26 + dLines.length * 28;
+          drawRoundedRect(ctx, tx, cy, textColW, boxH, 12, '#141F1B', '#FDE68A');
+          ctx.font = '700 18px Inter, system-ui, sans-serif';
+          ctx.fillStyle = '#FDE68A';
+          ctx.fillText(d.term, tx + 14, cy + 24);
+          ctx.font = '400 19px Inter, system-ui, sans-serif';
+          ctx.fillStyle = '#F4F7F2';
+          dLines.forEach((ln, li) => {
+            ctx.fillText(ln, tx + 14, cy + 48 + li * 26);
+          });
+          cy += boxH + 12;
+        }
       }
     }
 
@@ -367,8 +467,8 @@ export async function renderBoardToPng(
       cy += 8;
     }
 
-    // Bullet Points (pink chalk numbered bullets)
-    if (section.bullet_points?.length) {
+    // Bullet Points
+    if (section.bullet_points?.length && plan.kind !== 'process_vertical_stack') {
       ctx.font = '400 20px Inter, system-ui, sans-serif';
       for (const pt of section.bullet_points) {
         const lines = wrapTextLines(ctx, pt, textColW - 26);
@@ -385,14 +485,14 @@ export async function renderBoardToPng(
       }
     }
 
-    // Formula Block (yellow chalk box)
+    // Formula Block (centered spotlight when formula_centered)
     if (section.formula?.latex) {
-      const fh = 64 + (section.formula.explanation ? 30 : 0) + (section.formula.variables?.length || 0) * 24;
+      const fh = 68 + (section.formula.explanation ? 30 : 0) + (section.formula.variables?.length || 0) * 24;
       drawRoundedRect(ctx, tx, cy, textColW, fh, 12, '#141F1B', '#FDE68A');
-      ctx.font = '700 22px monospace';
+      ctx.font = '700 24px monospace';
       ctx.fillStyle = '#FDE68A';
-      ctx.fillText(section.formula.latex, tx + 18, cy + 36);
-      let fy = cy + 62;
+      ctx.fillText(section.formula.latex, tx + 18, cy + 38);
+      let fy = cy + 64;
       if (section.formula.explanation) {
         ctx.font = '400 17px Inter, system-ui, sans-serif';
         ctx.fillStyle = '#C7D2CC';
@@ -402,32 +502,44 @@ export async function renderBoardToPng(
       for (const v of section.formula.variables || []) {
         ctx.font = '600 16px monospace';
         ctx.fillStyle = '#93C5FD';
-        ctx.fillText(`${v.symbol}: ${v.meaning}`, tx + 18, fy);
+        ctx.fillText(`${v.symbol} -> ${v.meaning}`, tx + 18, fy);
         fy += 24;
       }
       cy += fh + 12;
     }
 
-    // Comparison Table
+    // Comparison Columns (clean chalk dividers, zero boxed cards)
     if (section.comparison_data?.columns?.length) {
       const cols = section.comparison_data.columns;
       const rows = section.comparison_data.rows || [];
       const colW = Math.floor(textColW / cols.length);
-      drawRoundedRect(ctx, tx, cy, textColW, 42, 8, '#23352E', '#F6A6BC');
-      ctx.font = '700 17px Inter, system-ui, sans-serif';
-      ctx.fillStyle = '#F6A6BC';
+      ctx.font = '700 19px Inter, system-ui, sans-serif';
       cols.forEach((col, ci) => {
-        ctx.fillText(String(col).slice(0, 28), tx + ci * colW + 12, cy + 27);
+        ctx.fillStyle = ci === 0 ? '#F6A6BC' : ci === 1 ? '#FDE68A' : '#93C5FD';
+        ctx.fillText(String(col).slice(0, 28), tx + ci * colW + 12, cy + 26);
       });
-      cy += 42;
-      rows.forEach((row, ri) => {
-        drawRoundedRect(ctx, tx, cy, textColW, 40, 0, ri % 2 === 0 ? '#182420' : '#1D2B26', '#5E6D67');
-        ctx.font = '400 16px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#F4F7F2';
+      ctx.strokeStyle = '#F6A6BC';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(tx, cy + 38);
+      ctx.lineTo(tx + textColW, cy + 38);
+      ctx.stroke();
+      cy += 44;
+      rows.forEach((row) => {
+        ctx.font = '400 17px Inter, system-ui, sans-serif';
         row.forEach((cell, ci) => {
-          ctx.fillText(String(cell).slice(0, 34), tx + ci * colW + 12, cy + 25);
+          ctx.fillStyle = ci === 0 ? '#F6A6BC' : '#F4F7F2';
+          ctx.fillText(String(cell).slice(0, 34), tx + ci * colW + 12, cy + 24);
+          if (ci < cols.length - 1) {
+            ctx.strokeStyle = '#5E6D67';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(tx + (ci + 1) * colW, cy - 2);
+            ctx.lineTo(tx + (ci + 1) * colW, cy + 36);
+            ctx.stroke();
+          }
         });
-        cy += 40;
+        cy += 38;
       });
       cy += 12;
     }
@@ -437,47 +549,40 @@ export async function renderBoardToPng(
       for (const ex of section.examples) {
         const probLines = wrapTextLines(ctx, ex.problem, textColW - 28);
         const exH = 38 + probLines.length * 26 + (ex.steps?.length || 0) * 26 + (ex.final_answer ? 34 : 0);
-        drawRoundedRect(ctx, tx, cy, textColW, exH, 12, '#141F1B', '#F6A6BC');
-        ctx.font = '700 15px Inter, system-ui, sans-serif';
+        ctx.font = '700 16px Inter, system-ui, sans-serif';
         ctx.fillStyle = '#F6A6BC';
-        ctx.fillText('EXAMPLE', tx + 14, cy + 22);
+        ctx.fillText('Example:', tx + 4, cy + 22);
         ctx.font = '600 18px Inter, system-ui, sans-serif';
         ctx.fillStyle = '#F4F7F2';
-        let ey = cy + 46;
+        let ey = cy + 48;
         probLines.forEach((ln) => {
-          ctx.fillText(ln, tx + 14, ey);
+          ctx.fillText(ln, tx + 10, ey);
           ey += 26;
         });
         ctx.font = '400 17px Inter, system-ui, sans-serif';
         ctx.fillStyle = '#C7D2CC';
         (ex.steps || []).forEach((st, si) => {
-          ctx.fillText(`${si + 1}. ${st.slice(0, 95)}`, tx + 18, ey);
+          ctx.fillText(`${si + 1}. ${st.slice(0, 95)}`, tx + 14, ey);
           ey += 25;
         });
         if (ex.final_answer) {
-          ctx.font = '700 17px Inter, system-ui, sans-serif';
+          ctx.font = '700 18px Inter, system-ui, sans-serif';
           ctx.fillStyle = '#FDE68A';
-          ctx.fillText(`Answer: ${ex.final_answer}`, tx + 14, ey + 4);
+          ctx.fillText(`Result: ${ex.final_answer}`, tx + 10, ey + 6);
         }
         cy += exH + 12;
       }
     }
 
-    // Embedded Diagram PNG (preserving aspect ratio without clipping)
+    // Embedded Live Chalk SVG Diagram Bitmap (preserving exact blackboard drawing)
     if (diagImg) {
-      const dx = hasSideDiag ? padX + Math.floor(contentW * 0.58) : padX + innerPad;
-      const dy = hasSideDiag ? y + 72 : cy + 4;
-      const boxW = hasSideDiag ? Math.floor(contentW * 0.40) : contentW - innerPad * 2;
-      drawRoundedRect(ctx, dx, dy, boxW, diagDrawH + 34, 14, '#1B2823', '#93C5FD');
-      if (section.visualization?.title) {
-        ctx.font = '700 14px Inter, system-ui, sans-serif';
-        ctx.fillStyle = '#93C5FD';
-        ctx.fillText(section.visualization.title.slice(0, 64), dx + 14, dy + 22);
-      }
-      ctx.drawImage(diagImg, dx + Math.max(12, (boxW - diagDrawW) / 2), dy + 28, diagDrawW, diagDrawH);
+      const dx = hasSideDiag ? padX + Math.floor(contentW * 0.56) : padX + innerPad;
+      const dy = hasSideDiag ? y + 66 : cy + 4;
+      const boxW = hasSideDiag ? Math.floor(contentW * 0.42) : contentW - innerPad * 2;
+      ctx.drawImage(diagImg, dx + Math.max(8, (boxW - diagDrawW) / 2), dy + 12, diagDrawW, diagDrawH);
     }
 
-    y += cardH + 22;
+    y += cardH + 20;
   }
 
   // Footer

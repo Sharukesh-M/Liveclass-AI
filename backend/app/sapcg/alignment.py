@@ -75,7 +75,8 @@ def _score_concept_match(
 
     title_phrase_hit = 1.0 if title_lower and title_lower in t_lower else 0.0
     title_overlap = (len(title_tokens & t_tokens) / max(1, len(title_tokens))) if title_tokens else 0.0
-    context_overlap = (len(kw_tokens & (t_tokens | rag_tokens)) / max(1, min(8, len(kw_tokens)))) if kw_tokens else 0.0
+    # Score context overlap strictly from teacher transcript tokens (never let untaught textbook RAG hits inflate coverage)
+    context_overlap = (len(kw_tokens & t_tokens) / max(1, min(8, len(kw_tokens)))) if kw_tokens else 0.0
 
     word_count = len((transcript_window or "").split())
     depth_factor = min(1.0, word_count / 24.0)

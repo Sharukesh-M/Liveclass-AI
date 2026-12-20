@@ -22,6 +22,7 @@ from reportlab.platypus import (
 )
 
 from app.config import get_settings
+from app.lecture.concept_tracker import is_meta_boilerplate_output, normalize_concept_key
 from app.utils.logger import get_logger
 
 logger = get_logger("pdf.generator")
@@ -76,6 +77,42 @@ def save_diagram_png_from_data_url(session_id: str, content_id: str, data_url: s
         return None
 
 
+def _deduplicate_sections_for_pdf(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merges/filters duplicate concept sections & boilerplate filler before PDF generation."""
+    deduped: list[dict[str, Any]] = []
+    by_key: dict[str, dict[str, Any]] = {}
+    for sec in sections:
+        title = str(sec.get("title") or "")
+        exp = str(sec.get("explanation") or "")
+        if is_meta_boilerplate_output(title, exp):
+            continue
+        key = normalize_concept_key(title or str(sec.get("topic") or ""))
+        if not key or key not in by_key:
+            copy_sec = dict(sec)
+            deduped.append(copy_sec)
+            if key:
+                by_key[key] = copy_sec
+        else:
+            existing = by_key[key]
+            for b in sec.get("bullet_points") or []:
+                ex_bullets = list(existing.get("bullet_points") or [])
+                if b not in ex_bullets and len(ex_bullets) < 6:
+                    ex_bullets.append(b)
+                existing["bullet_points"] = ex_bullets
+            for ex in sec.get("examples") or []:
+                ex_list = list(existing.get("examples") or [])
+                if ex not in ex_list and len(ex_list) < 3:
+                    ex_list.append(ex)
+                existing["examples"] = ex_list
+            if sec.get("visualization") and not existing.get("visualization"):
+                existing["visualization"] = sec["visualization"]
+            if sec.get("formula") and not existing.get("formula"):
+                existing["formula"] = sec["formula"]
+            if sec.get("comparison_data") and not existing.get("comparison_data"):
+                existing["comparison_data"] = sec["comparison_data"]
+    return deduped
+
+
 def generate_lecture_notes_pdf(
     canonical: dict[str, Any],
     output_path: Path,
@@ -96,6 +133,7 @@ def generate_lecture_notes_pdf(
         approved_only = [s for s in sections if s.get("approval_status") == "approved"]
         if approved_only:
             sections = approved_only
+    sections = _deduplicate_sections_for_pdf(sections)
     refs = canonical.get("references", [])
     concept_graph = canonical.get("concept_graph") or {}
     diagram_images = diagram_images or {}
@@ -350,7 +388,11 @@ def generate_lecture_notes_pdf(
             block.append(Paragraph("<i>Note: Generated from general academic knowledge (no matching textbook citation in uploaded documents).</i>", caption_style))
 
         block.append(Spacer(1, 6))
-        story.append(KeepTogether(block))
+        if len(block) >= 2:
+            story.append(KeepTogether(block[:2]))
+            story.extend(block[2:])
+        else:
+            story.extend(block)
 
     # Final References, SA-PCG Coverage & Mapped Questions Section
     graph_nodes = concept_graph.get("nodes") or []
@@ -473,7 +515,7 @@ def generate_visualizations_pdf(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     base_size = LETTER if page_size_name.upper() == "LETTER" else A4
     pagesize = landscape(base_size)
-    page_w, _ = pagesize
+    page_w, page_h = pagesize
 
     meta = canonical.get("metadata", {})
     all_sections = canonical.get("sections", [])
@@ -482,6 +524,7 @@ def generate_visualizations_pdf(
         approved_only = [s for s in sections if s.get("approval_status") == "approved"]
         if approved_only:
             sections = approved_only
+    sections = _deduplicate_sections_for_pdf(sections)
 
     boards = _group_sections_into_boards(sections)
     diagram_images = diagram_images or {}
@@ -542,22 +585,30 @@ def generate_visualizations_pdf(
 
     def _draw_landscape_chrome(canvas_obj, doc_obj):
         canvas_obj.saveState()
-        canvas_obj.setStrokeColor(TEA_ROSE)
+        if board_images:
+            # Dark blackboard canvas background matching the projector view
+            canvas_obj.setFillColor(colors.HexColor("#15201C"))
+            canvas_obj.rect(0, 0, page_w, page_h, stroke=0, fill=1)
+        canvas_obj.setStrokeColor(colors.HexColor("#757D79") if board_images else TEA_ROSE)
         canvas_obj.setLineWidth(0.7)
-        canvas_obj.line(14 * mm, 12 * mm, page_w - 14 * mm, 12 * mm)
+        canvas_obj.line(12 * mm, 10 * mm, page_w - 12 * mm, 10 * mm)
         canvas_obj.setFont("Helvetica", 8)
-        canvas_obj.setFillColor(MUTED)
-        canvas_obj.drawString(14 * mm, 7.5 * mm, f"{lecture_title}  |  {subject_label}")
-        canvas_obj.drawRightString(page_w - 14 * mm, 7.5 * mm, f"Visualizations Export  |  {gen_date}  |  Page {doc_obj.page}")
+        canvas_obj.setFillColor(colors.HexColor("#C7D2CC") if board_images else MUTED)
+        board_title = ""
+        if board_images and 1 <= doc_obj.page <= len(board_images):
+            board_title = str(board_images[doc_obj.page - 1].get("title") or board_images[doc_obj.page - 1].get("topic") or "")
+        left_label = f"{lecture_title}  |  {board_title or subject_label}"
+        canvas_obj.drawString(12 * mm, 6 * mm, left_label[:110])
+        canvas_obj.drawRightString(page_w - 12 * mm, 6 * mm, f"Teacher Blackboard Export  |  {gen_date}  |  Page {doc_obj.page}")
         canvas_obj.restoreState()
 
     doc = SimpleDocTemplate(
         str(output_path),
         pagesize=pagesize,
-        leftMargin=14 * mm,
-        rightMargin=14 * mm,
-        topMargin=12 * mm,
-        bottomMargin=16 * mm,
+        leftMargin=8 * mm if board_images else 14 * mm,
+        rightMargin=8 * mm if board_images else 14 * mm,
+        topMargin=8 * mm if board_images else 12 * mm,
+        bottomMargin=13 * mm if board_images else 16 * mm,
         title=f"{lecture_title} — Visualizations",
         author=meta.get("teacher_name", "Teacher"),
     )
@@ -569,15 +620,12 @@ def generate_visualizations_pdf(
         for idx, bi in enumerate(board_images):
             if idx > 0:
                 story.append(PageBreak())
-            b_title = str(bi.get("title") or bi.get("topic") or f"Board {idx + 1}")
-            story.append(Paragraph(_esc(f"{subject_label.upper()}  ·  BOARD {idx + 1} OF {total_b}"), board_kicker))
-            story.append(Paragraph(_esc(b_title), board_title_style))
-            story.append(HRFlowable(width="100%", thickness=0.7, color=TEA_ROSE))
-            story.append(Spacer(1, 5))
             img_path = bi.get("image_path")
             if img_path and Path(img_path).exists():
-                story.append(RLImage(str(img_path), width=265 * mm, height=156 * mm, kind="proportional"))
+                story.append(RLImage(str(img_path), width=page_w - 16 * mm, height=page_h - 22 * mm, kind="proportional"))
             else:
+                b_title = str(bi.get("title") or bi.get("topic") or f"Board {idx + 1}")
+                story.append(Paragraph(_esc(f"{subject_label.upper()}  ·  BOARD {idx + 1} OF {total_b}: {b_title}"), board_kicker))
                 story.append(Paragraph("Board visual image unavailable.", body_style))
     elif not boards:
         story.append(Paragraph(_esc(f"{subject_label.upper()}  ·  VISUALIZATIONS"), board_kicker))

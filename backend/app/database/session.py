@@ -92,6 +92,9 @@ def ensure_schema_columns(engine) -> None:
             ("concept_id", "VARCHAR(36)"),
             ("approval_status", "VARCHAR(32) DEFAULT 'approved'"),
         ],
+        "transcript_segments": [
+            ("stt_confidence", "FLOAT DEFAULT 0.0"),
+        ],
         "concept_nodes": [
             ("teaching_state", "VARCHAR(32) DEFAULT 'PENDING'"),
             ("parent_concept_id", "VARCHAR(36)"),
