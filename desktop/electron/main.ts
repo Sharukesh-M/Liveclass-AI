@@ -68,7 +68,7 @@ function resolvePythonExecutable(): { cmd: string; cwd: string; args: string[] }
 
 async function startBackendIfNeeded() {
   if (process.env.LIVECLASS_EXTERNAL_BACKEND === '1') {
-    await waitForBackend();
+    await waitForBackend(45000);
     return;
   }
   if (await isBackendHealthy()) {
@@ -87,6 +87,7 @@ async function startBackendIfNeeded() {
     cwd: spec.cwd,
     env: spawnEnv,
     stdio: 'pipe',
+    windowsHide: true,
   });
 
   backendProcess.stdout?.on('data', (d) => console.log(`[backend] ${d.toString().trim()}`));
@@ -96,7 +97,7 @@ async function startBackendIfNeeded() {
     backendProcess = null;
   });
 
-  await waitForBackend();
+  await waitForBackend(45000);
 }
 
 function stopBackend() {

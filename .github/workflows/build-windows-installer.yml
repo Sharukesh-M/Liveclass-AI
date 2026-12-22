@@ -28,9 +28,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt pyinstaller
 
-      - name: Bundle liveclass-backend.exe with PyInstaller
+      - name: Bundle liveclass-backend.exe with PyInstaller (no console window)
         run: |
-          pyinstaller --noconfirm --onefile --name liveclass-backend --paths backend --distpath backend/bin --collect-all uvicorn --collect-all fastapi --collect-all pydantic --collect-all pydantic_settings --collect-all sqlalchemy --hidden-import multipart backend/run_server.py
+          pyinstaller --noconfirm --onefile --noconsole --name liveclass-backend --paths backend --distpath backend/bin --collect-all uvicorn --collect-all fastapi --collect-all pydantic --collect-all pydantic_settings --collect-all sqlalchemy --hidden-import multipart backend/run_server.py
+
+      - name: Smoke-test liveclass-backend.exe health endpoint
+        shell: pwsh
+        run: |
+          $env:STORAGE_DIR = "$env:TEMP\liveclass-smoke-storage"
+          $proc = Start-Process -FilePath "backend\bin\liveclass-backend.exe" -PassThru -WindowStyle Hidden
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+              $resp = Invoke-WebRequest -Uri "http://127.0.0.1:8765/api/health" -UseBasicParsing -TimeoutSec 2
+              if ($resp.StatusCode -eq 200) {
+                $ok = $true
+                Write-Host "Health check passed: $($resp.Content)"
+                break
+              }
+            } catch {}
+          }
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          if (-not $ok) {
+            throw "liveclass-backend.exe failed /api/health smoke test"
+          }
 
       - name: Install desktop dependencies
         working-directory: desktop
