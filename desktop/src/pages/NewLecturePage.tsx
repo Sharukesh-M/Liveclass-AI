@@ -549,7 +549,7 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
               </div>
             </div>
 
-            {selectedSubject && (
+            {selectedSubject ? (
               <div className="space-y-3">
                 <UploadZone
                   label={
@@ -650,6 +650,13 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
                     Upload failed: {refUploadError}
                   </div>
                 )}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900">
+                <p className="font-semibold">No Subject Selected</p>
+                <p className="mt-1">
+                  To upload a textbook or syllabus PDF here, go back to <strong>Step 1 · Class Details</strong> and select a Subject (or create one in <strong>My Classes</strong>). You can still continue with general lecture mode.
+                </p>
               </div>
             )}
 
