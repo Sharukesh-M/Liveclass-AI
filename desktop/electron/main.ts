@@ -78,9 +78,14 @@ async function startBackendIfNeeded() {
   const spec = resolvePythonExecutable();
   if (!spec) return;
 
+  const spawnEnv: NodeJS.ProcessEnv = { ...process.env };
+  if (app.isPackaged) {
+    spawnEnv.STORAGE_DIR = path.join(app.getPath('userData'), 'storage');
+  }
+
   backendProcess = spawn(spec.cmd, spec.args, {
     cwd: spec.cwd,
-    env: { ...process.env },
+    env: spawnEnv,
     stdio: 'pipe',
   });
 

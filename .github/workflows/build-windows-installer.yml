@@ -23,6 +23,15 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Install Python backend dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pyinstaller
+
+      - name: Bundle liveclass-backend.exe with PyInstaller
+        run: |
+          pyinstaller --noconfirm --onefile --name liveclass-backend --paths backend --distpath backend/bin --collect-all uvicorn --collect-all fastapi --collect-all pydantic --collect-all pydantic_settings --collect-all sqlalchemy --hidden-import multipart backend/run_server.py
+
       - name: Install desktop dependencies
         working-directory: desktop
         run: npm ci
