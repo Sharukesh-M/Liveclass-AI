@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -9,11 +11,26 @@ from sqlalchemy.orm import Session
 
 from app.api.schemas import SubjectCreate, SubjectUpdate, TopicCoverageUpdate, TopicCreate, UnitCreate
 from app.config import get_settings
-from app.database.models import DocumentChunk, Subject, Syllabus, TextbookFigure, Topic, Unit, UploadedDocument
+from app.database.models import (
+    DocumentChunk,
+    ExtractedSyllabusDraft,
+    Subject,
+    Subtopic,
+    Syllabus,
+    TextbookFigure,
+    Topic,
+    Unit,
+    UploadedDocument,
+)
 from app.database.session import get_db
 from app.rag.hybrid_rag import hybrid_rag
 from app.rag.multimodal_ingest import extract_multimodal_from_pdf
-from app.rag.pdf_ingest import extract_pdf_chunks, extract_syllabus_topics
+from app.rag.pdf_ingest import (
+    compute_hierarchy_diff,
+    extract_pdf_chunks,
+    extract_syllabus_topics,
+    extract_textbook_hierarchy,
+)
 from app.sapcg.graph_builder import build_initial_concept_graph
 from app.sapcg.questions import ingest_question_paper_pdf
 from app.security.crypto import validate_and_save_upload
@@ -234,6 +251,33 @@ async def upload_subject_document(
     )
 
     doc_title = title.strip() or Path(safe_name).stem.replace("_", " ")
+    file_hash = hashlib.sha256(saved_path.read_bytes()).hexdigest()
+    existing_dup = (
+        db.query(UploadedDocument)
+        .filter(
+            UploadedDocument.subject_id == subject_id,
+            UploadedDocument.content_hash == file_hash,
+            UploadedDocument.indexing_status == "indexed",
+        )
+        .first()
+    )
+    if existing_dup is not None:
+        try:
+            saved_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return {
+            "id": existing_dup.id,
+            "subject_id": existing_dup.subject_id,
+            "title": existing_dup.title,
+            "doc_type": existing_dup.doc_type,
+            "page_count": existing_dup.page_count,
+            "chunk_count": existing_dup.chunk_count,
+            "indexing_status": existing_dup.indexing_status,
+            "indexing_error": existing_dup.indexing_error,
+            "duplicate_detected": True,
+        }
+
     doc = UploadedDocument(
         subject_id=subject_id,
         unit_id=unit_id.strip() or None,
@@ -243,6 +287,7 @@ async def upload_subject_document(
         original_filename=safe_name,
         file_path=str(saved_path),
         file_size_bytes=size_bytes,
+        content_hash=file_hash,
         indexing_status="processing",
     )
     db.add(doc)
@@ -294,6 +339,42 @@ async def upload_subject_document(
 
         hybrid_rag.index_document_chunks(db, doc)
         doc.indexing_status = "indexed"
+
+        # Automatically extract structured hierarchy for teacher review (without silently overwriting official syllabus)
+        draft_id: str | None = None
+        if doc_type in ("textbook", "syllabus"):
+            scope = "official_syllabus" if doc_type == "syllabus" else "textbook_derived"
+            extracted_hierarchy = extract_textbook_hierarchy(
+                saved_path,
+                source_scope=scope,
+                filename_hint=f"{doc_title} {safe_name}",
+            )
+            if extracted_hierarchy:
+                prev_approved = (
+                    db.query(ExtractedSyllabusDraft)
+                    .filter(
+                        ExtractedSyllabusDraft.subject_id == subject_id,
+                        ExtractedSyllabusDraft.status == "approved",
+                    )
+                    .order_by(ExtractedSyllabusDraft.approved_at.desc())
+                    .first()
+                )
+                diff_summary = (
+                    compute_hierarchy_diff(prev_approved.hierarchy_json or [], extracted_hierarchy)
+                    if prev_approved
+                    else {}
+                )
+                draft = ExtractedSyllabusDraft(
+                    subject_id=subject_id,
+                    document_id=doc.id,
+                    source_scope=scope,
+                    status="pending_review",
+                    hierarchy_json=extracted_hierarchy,
+                    diff_summary_json=diff_summary,
+                )
+                db.add(draft)
+                db.flush()
+                draft_id = draft.id
 
         # If syllabus PDF, also parse units & topics automatically if none exist yet
         if doc_type == "syllabus":
@@ -347,6 +428,186 @@ async def upload_subject_document(
         "chunk_count": doc.chunk_count,
         "indexing_status": doc.indexing_status,
         "indexing_error": doc.indexing_error,
+        "syllabus_draft_id": locals().get("draft_id"),
+    }
+
+
+@router.get("/{subject_id}/syllabus-drafts")
+def list_syllabus_drafts(subject_id: str, db: Session = Depends(get_db)):
+    drafts = (
+        db.query(ExtractedSyllabusDraft)
+        .filter(ExtractedSyllabusDraft.subject_id == subject_id)
+        .order_by(ExtractedSyllabusDraft.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": d.id,
+            "subject_id": d.subject_id,
+            "document_id": d.document_id,
+            "source_scope": d.source_scope,
+            "status": d.status,
+            "hierarchy": d.hierarchy_json or [],
+            "diff_summary": d.diff_summary_json or {},
+            "reviewed_by": d.reviewed_by,
+            "approved_at": d.approved_at.isoformat() if d.approved_at else None,
+            "created_at": d.created_at.isoformat() if d.created_at else "",
+        }
+        for d in drafts
+    ]
+
+
+@router.put("/syllabus-drafts/{draft_id}")
+def update_syllabus_draft(draft_id: str, payload: dict[str, Any], db: Session = Depends(get_db)):
+    draft = db.query(ExtractedSyllabusDraft).filter(ExtractedSyllabusDraft.id == draft_id).first()
+    if not draft:
+        raise HTTPException(status_code=404, detail="Syllabus draft not found.")
+    hierarchy = payload.get("hierarchy")
+    if isinstance(hierarchy, list):
+        draft.hierarchy_json = hierarchy
+    if payload.get("source_scope") in ("official_syllabus", "textbook_derived"):
+        draft.source_scope = payload["source_scope"]
+    db.commit()
+    db.refresh(draft)
+    return {
+        "id": draft.id,
+        "status": draft.status,
+        "source_scope": draft.source_scope,
+        "hierarchy": draft.hierarchy_json or [],
+    }
+
+
+@router.post("/syllabus-drafts/{draft_id}/approve")
+def approve_syllabus_draft(draft_id: str, payload: dict[str, Any] | None = None, db: Session = Depends(get_db)):
+    draft = db.query(ExtractedSyllabusDraft).filter(ExtractedSyllabusDraft.id == draft_id).first()
+    if not draft:
+        raise HTTPException(status_code=404, detail="Syllabus draft not found.")
+    payload = payload or {}
+    if isinstance(payload.get("hierarchy"), list):
+        draft.hierarchy_json = payload["hierarchy"]
+
+    subject = db.query(Subject).filter(Subject.id == draft.subject_id).first()
+    if not subject:
+        raise HTTPException(status_code=404, detail="Subject not found.")
+
+    # Mark previous approved drafts superseded (while preserving existing manual Units/Topics/Progress)
+    db.query(ExtractedSyllabusDraft).filter(
+        ExtractedSyllabusDraft.subject_id == draft.subject_id,
+        ExtractedSyllabusDraft.id != draft.id,
+        ExtractedSyllabusDraft.status == "approved",
+    ).update({"status": "superseded"})
+
+    existing_units = {u.title.lower().strip(): u for u in db.query(Unit).filter(Unit.subject_id == draft.subject_id).all()}
+    doc_chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == draft.document_id).all()
+
+    created_units = 0
+    created_topics = 0
+    created_subtopics = 0
+
+    for u_idx, u_item in enumerate(draft.hierarchy_json or [], start=1):
+        u_title = str(u_item.get("title") or f"Unit {u_idx}").strip()[:240]
+        if not u_title:
+            continue
+        unit_row = existing_units.get(u_title.lower())
+        if unit_row is None:
+            unit_row = Unit(subject_id=draft.subject_id, unit_number=u_idx, title=u_title)
+            db.add(unit_row)
+            db.flush()
+            existing_units[u_title.lower()] = unit_row
+            created_units += 1
+
+        existing_topics = {
+            t.title.lower().strip(): t for t in db.query(Topic).filter(Topic.unit_id == unit_row.id).all()
+        }
+        for t_idx, t_item in enumerate(u_item.get("topics") or []):
+            t_title = str(t_item.get("title") or "").strip()[:240]
+            if not t_title:
+                continue
+            topic_row = existing_topics.get(t_title.lower())
+            if topic_row is None:
+                topic_row = Topic(unit_id=unit_row.id, title=t_title, order_index=t_idx)
+                db.add(topic_row)
+                db.flush()
+                existing_topics[t_title.lower()] = topic_row
+                created_topics += 1
+
+            t_page = t_item.get("page_number")
+            existing_subs = {
+                s.title.lower().strip(): s for s in db.query(Subtopic).filter(Subtopic.topic_id == topic_row.id).all()
+            }
+            for s_idx, s_item in enumerate(t_item.get("subtopics") or []):
+                s_title = str(s_item.get("title") or "").strip()[:240]
+                if not s_title:
+                    continue
+                if s_title.lower() not in existing_subs:
+                    sub_row = Subtopic(
+                        topic_id=topic_row.id,
+                        title=s_title,
+                        order_index=s_idx,
+                        page_number=s_item.get("page_number") or t_page,
+                    )
+                    db.add(sub_row)
+                    db.flush()
+                    existing_subs[s_title.lower()] = sub_row
+                    created_subtopics += 1
+
+            # Associate DocumentChunks on matching page / heading with unit_id & topic_id for scoped Hybrid RAG
+            for ch in doc_chunks:
+                if (t_page and ch.page_number == int(t_page)) or (t_title.lower() in (ch.heading or "").lower()):
+                    ch.unit_id = unit_row.id
+                    ch.topic_id = topic_row.id
+
+    draft.status = "approved"
+    draft.reviewed_by = str(payload.get("reviewed_by") or subject.teacher_name or "Teacher")
+    draft.approved_at = datetime.now(timezone.utc)
+    db.commit()
+
+    graph = build_initial_concept_graph(db, draft.subject_id, source_scope=draft.source_scope)
+    return {
+        "approved": True,
+        "draft_id": draft.id,
+        "source_scope": draft.source_scope,
+        "created_units": created_units,
+        "created_topics": created_topics,
+        "created_subtopics": created_subtopics,
+        "concept_graph": graph,
+    }
+
+
+@router.post("/documents/{doc_id}/reprocess")
+def reprocess_document_hierarchy(doc_id: str, db: Session = Depends(get_db)):
+    doc = db.query(UploadedDocument).filter(UploadedDocument.id == doc_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    scope = "official_syllabus" if doc.doc_type == "syllabus" else "textbook_derived"
+    extracted = extract_textbook_hierarchy(Path(doc.file_path), source_scope=scope)
+    prev_approved = (
+        db.query(ExtractedSyllabusDraft)
+        .filter(
+            ExtractedSyllabusDraft.subject_id == doc.subject_id,
+            ExtractedSyllabusDraft.status == "approved",
+        )
+        .order_by(ExtractedSyllabusDraft.approved_at.desc())
+        .first()
+    )
+    diff_summary = compute_hierarchy_diff(prev_approved.hierarchy_json or [], extracted) if prev_approved else {}
+    draft = ExtractedSyllabusDraft(
+        subject_id=doc.subject_id,
+        document_id=doc.id,
+        source_scope=scope,
+        status="pending_review",
+        hierarchy_json=extracted,
+        diff_summary_json=diff_summary,
+    )
+    db.add(draft)
+    db.commit()
+    db.refresh(draft)
+    return {
+        "draft_id": draft.id,
+        "status": draft.status,
+        "source_scope": draft.source_scope,
+        "hierarchy": draft.hierarchy_json or [],
+        "diff_summary": draft.diff_summary_json or {},
     }
 
 

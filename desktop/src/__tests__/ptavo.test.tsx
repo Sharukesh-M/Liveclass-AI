@@ -119,9 +119,13 @@ describe('PTAVO Frontend Components', () => {
       />,
     );
 
-    expect(screen.getByText('1. Classroom')).toBeTruthy();
-    expect(screen.getByText('2. Teaching Materials')).toBeTruthy();
-    expect(screen.getByText('3. Lecture History')).toBeTruthy();
+    expect(screen.getByText('Home')).toBeTruthy();
+    expect(screen.getByText('My Classes')).toBeTruthy();
+    expect(screen.getByText('Syllabus Progress')).toBeTruthy();
+    expect(screen.getByText('Lecture History')).toBeTruthy();
+    expect(screen.getByText('Question Bank')).toBeTruthy();
+    expect(screen.getByText('Documents')).toBeTruthy();
+    expect(screen.getByText('Settings')).toBeTruthy();
 
     fireEvent.click(screen.getByText('Live Classroom'));
     expect(onNavigate).toHaveBeenCalledWith('live-classroom');

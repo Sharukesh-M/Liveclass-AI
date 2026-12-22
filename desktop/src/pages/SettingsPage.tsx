@@ -60,6 +60,7 @@ export const SettingsPage: React.FC<{ onSettingsSaved?: () => void }> = ({ onSet
   const { notify } = useToast();
   const recorder = useWavRecorder();
   const [section, setSection] = useState<SettingsSection>('teacher_preferences');
+  const [showTechnical, setShowTechnical] = useState(false);
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<Record<string, Record<string, unknown>>>({});
   const [providers, setProviders] = useState<AIProviderConfigItem[]>([]);
@@ -142,7 +143,7 @@ export const SettingsPage: React.FC<{ onSettingsSaved?: () => void }> = ({ onSet
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Secondary Settings Navigation */}
       <aside className="rounded-2xl border border-brand-teaRose/70 bg-white p-3 shadow-card lg:col-span-3 h-fit space-y-1">
-        {SECTIONS.map((s) => {
+        {SECTIONS.filter((s) => showTechnical || !['ai', 'rag', 'storage', 'privacy', 'institution'].includes(s.id)).map((s) => {
           const Icon = s.icon;
           const active = section === s.id;
           return (
@@ -161,6 +162,15 @@ export const SettingsPage: React.FC<{ onSettingsSaved?: () => void }> = ({ onSet
             </button>
           );
         })}
+        <div className="pt-2 mt-2 border-t border-brand-teaRose/40">
+          <button
+            type="button"
+            onClick={() => setShowTechnical((v) => !v)}
+            className="w-full rounded-xl px-3 py-2 text-left text-[11px] font-semibold text-brand-roseGold hover:bg-brand-blush/50"
+          >
+            {showTechnical ? 'Hide Technical Settings' : 'Advanced / Technical Settings...'}
+          </button>
+        </div>
       </aside>
 
       {/* Active Settings Panel */}

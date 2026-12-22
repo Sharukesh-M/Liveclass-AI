@@ -65,6 +65,7 @@ import type {
   CanonicalSection,
   ConceptAlignmentEvidenceItem,
   LectureSummary,
+  PageId,
   SubjectConceptGraph,
   ScreenOrchestrationState,
   TranscriptSegmentItem,
@@ -75,6 +76,7 @@ interface LiveClassroomPageProps {
   sessionId: string | null;
   onSessionCompleted: (sessionId: string) => void;
   onStartNewClick: () => void;
+  onNavigate?: (page: PageId) => void;
 }
 
 interface PipelineStage {
@@ -156,6 +158,7 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
   sessionId,
   onSessionCompleted,
   onStartNewClick,
+  onNavigate,
 }) => {
   const { notify } = useToast();
   const recorder = useWavRecorder();
@@ -488,43 +491,50 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
     isStoppedRef.current = false;
   }, [sessionId]);
 
+  const audioUploadQueueRef = useRef<Promise<void>>(Promise.resolve());
+
   const handleIncomingAudioChunk = useCallback(
-    async (chunk: { chunkIndex: number; startSec: number; endSec: number; wavBlob: Blob }) => {
-      if (!session || isStoppedRef.current || session.status === 'completed') return;
-      updateStage('audio', 'active', `Processing chunk #${chunk.chunkIndex + 1}...`);
-      try {
-        const res = await api.sendAudioChunk(
-          session.id,
-          chunk.chunkIndex,
-          chunk.startSec,
-          chunk.endSec,
-          chunk.wavBlob,
-        );
-        const spk = (res.speaker as Record<string, unknown> | undefined) || {};
-        const vsRaw = res.verification_status as VoiceVerificationState | undefined;
-        const vs: VoiceVerificationState | undefined =
-          vsRaw === 'unregistered_voice_ignored' && spk.speaker_label === 'uncertain'
-            ? 'uncertain_speaker'
-            : vsRaw;
-        if (vs && VOICE_STATUS_META[vs]) {
-          setVoiceStatus(vs);
-        }
-        if (res.ignored) {
-          const detail = String(spk.reason || 'Background/unregistered voice excluded from transcript.');
-          setVoiceStatusDetail(detail);
-          wirelessHost.pushVerificationToPhone(vs || 'unregistered_voice_ignored', detail);
-        } else if (vs) {
-          wirelessHost.pushVerificationToPhone(vs, VOICE_STATUS_META[vs]?.label || vs);
-        }
-        if (res.stt_available === false) {
-          updateStage('stt', 'warning', String(res.stt_message || 'Faster-Whisper not installed'));
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Chunk upload failed';
-        setVoiceStatus('audio_processing_error');
-        setVoiceStatusDetail(msg);
-        updateStage('audio', 'warning', msg);
-      }
+    (chunk: { chunkIndex: number; startSec: number; endSec: number; wavBlob: Blob }) => {
+      audioUploadQueueRef.current = audioUploadQueueRef.current
+        .then(async () => {
+          if (!session || isStoppedRef.current || session.status === 'completed') return;
+          updateStage('audio', 'active', `Processing chunk #${chunk.chunkIndex + 1}...`);
+          try {
+            const res = await api.sendAudioChunk(
+              session.id,
+              chunk.chunkIndex,
+              chunk.startSec,
+              chunk.endSec,
+              chunk.wavBlob,
+            );
+            const spk = (res.speaker as Record<string, unknown> | undefined) || {};
+            const vsRaw = res.verification_status as VoiceVerificationState | undefined;
+            const vs: VoiceVerificationState | undefined =
+              vsRaw === 'unregistered_voice_ignored' && spk.speaker_label === 'uncertain'
+                ? 'uncertain_speaker'
+                : vsRaw;
+            if (vs && VOICE_STATUS_META[vs]) {
+              setVoiceStatus(vs);
+            }
+            if (res.ignored) {
+              const detail = String(spk.reason || 'Background/unregistered voice excluded from transcript.');
+              setVoiceStatusDetail(detail);
+              wirelessHost.pushVerificationToPhone(vs || 'unregistered_voice_ignored', detail);
+            } else if (vs) {
+              wirelessHost.pushVerificationToPhone(vs, VOICE_STATUS_META[vs]?.label || vs);
+            }
+            if (res.stt_available === false) {
+              updateStage('stt', 'warning', String(res.stt_message || 'Faster-Whisper not installed'));
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Chunk upload failed';
+            setVoiceStatus('audio_processing_error');
+            setVoiceStatusDetail(msg);
+            updateStage('audio', 'warning', msg);
+          }
+        })
+        .catch(() => {});
+      return audioUploadQueueRef.current;
     },
     [session, wirelessHost],
   );
@@ -538,8 +548,8 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
       const nextStart = transcripts.reduce((m, t) => Math.max(m, Math.round(t.end_sec ?? 0)), elapsedSec);
       recorder
         .startFromStream(wirelessHost.remoteStream, handleIncomingAudioChunk, {
-          chunkDurationSec: 5,
-          overlapSec: 1,
+          chunkDurationSec: 8,
+          overlapSec: 1.5,
           initialChunkIndex: nextIdx,
           initialElapsedSec: nextStart,
           onStreamEnded: (msg) => {
@@ -607,8 +617,8 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
         const nextIdx = transcripts.reduce((m, t) => Math.max(m, (t.chunk_index ?? 0) + 1), 0);
         const nextStart = transcripts.reduce((m, t) => Math.max(m, Math.round(t.end_sec ?? 0)), elapsedSec);
         await recorder.startFromStream(wirelessHost.remoteStream, handleIncomingAudioChunk, {
-          chunkDurationSec: 5,
-          overlapSec: 1,
+          chunkDurationSec: 8,
+          overlapSec: 1.5,
           initialChunkIndex: nextIdx,
           initialElapsedSec: nextStart,
           onStreamEnded: (msg) => {
@@ -628,8 +638,8 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
       await recorder.start(
         handleIncomingAudioChunk,
         {
-          chunkDurationSec: 5,
-          overlapSec: 1,
+          chunkDurationSec: 8,
+          overlapSec: 1.5,
           deviceId: session.audio_device_id,
           initialChunkIndex: nextIdx,
           initialElapsedSec: nextStart,
@@ -1114,11 +1124,13 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
                 Start microphone capture (10s chunks) or enter teacher speech below to begin live transcription.
               </p>
             ) : (
-              transcripts.map((t) => (
+              transcripts.map((t) => {
+                const lowStt = typeof t.stt_confidence === 'number' && t.stt_confidence > 0 && t.stt_confidence < 0.72;
+                return (
                 <div
                   key={t.id}
                   className={`rounded-xl border p-3 text-xs transition-colors ${
-                    t.is_uncertain
+                    t.is_uncertain || lowStt
                       ? 'border-amber-300 bg-amber-50/70'
                       : 'border-brand-teaRose/50 bg-brand-blush/30'
                   }`}
@@ -1137,11 +1149,30 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
                         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-brand-roseGold">
                           <span>Teacher (Voice {Math.round(t.speaker_confidence * 100)}%)</span>
                           {typeof t.stt_confidence === 'number' && t.stt_confidence > 0 && (
-                            <span className="rounded bg-brand-blush px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                lowStt
+                                  ? 'bg-amber-200/80 text-amber-900'
+                                  : 'bg-brand-blush text-ink-secondary'
+                              }`}
+                            >
                               STT {Math.round(t.stt_confidence * 100)}%
                             </span>
                           )}
                         </span>
+                      )}
+                      {lowStt && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSeg(t);
+                            setEditSegText(t.display_text);
+                            setEditSegSpeaker(t.speaker_label);
+                          }}
+                          className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-200"
+                        >
+                          Correct Term
+                        </button>
                       )}
                       <button
                         type="button"
@@ -1158,8 +1189,50 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
                     </div>
                   </div>
                   <p className="text-ink-primary leading-relaxed">{t.display_text}</p>
+                  {t.needs_confirmation && t.suggested_text && t.suggested_text !== t.display_text && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg bg-amber-50/90 px-2 py-1 border border-amber-200">
+                      <span className="text-[10px] text-amber-900">
+                        Suggested: <strong className="font-semibold">{t.suggested_text}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await api.correctTranscript(sessionId, t.id, {
+                              corrected_text: t.suggested_text!,
+                              speaker_label: t.speaker_label,
+                            });
+                            setTranscripts((prev) =>
+                              prev.map((item) =>
+                                item.id === t.id
+                                  ? {
+                                      ...item,
+                                      corrected_text: t.suggested_text,
+                                      display_text: t.suggested_text!,
+                                      is_corrected: true,
+                                      needs_confirmation: false,
+                                    }
+                                  : item,
+                              ),
+                            );
+                          } catch {
+                            // Ignore transient error; teacher can retry via Edit
+                          }
+                        }}
+                        className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Confirm
+                      </button>
+                    </div>
+                  )}
+                  {t.is_corrected && t.original_text && t.original_text !== t.display_text && (
+                    <p className="mt-1 text-[10px] text-ink-muted">
+                      Original STT: &ldquo;{t.original_text}&rdquo;
+                    </p>
+                  )}
                 </div>
-              ))
+              );
+              })
             )}
           </div>
 
@@ -1772,15 +1845,86 @@ export const LiveClassroomPage: React.FC<LiveClassroomPageProps> = ({
         </div>
       </Modal>
 
-      <ConfirmationDialog
+      {/* Lecture Completion & Coverage Review Screen */}
+      <Modal
         open={stopConfirmOpen}
-        title="End Lecture & Generate Documents"
-        message="Stop audio capture, finalize this lecture session, and automatically generate the structured Academic PDF and Institutional Lecture Report?"
-        confirmLabel="End Lecture & Generate PDF"
-        loading={stopping}
-        onCancel={() => setStopConfirmOpen(false)}
-        onConfirm={handleStopLecture}
-      />
+        title="Lecture Completion & Coverage Review"
+        onClose={() => setStopConfirmOpen(false)}
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-ink-secondary">
+            Review syllabus coverage, generated visualizations, and textbook references before saving this lecture.
+          </p>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5">
+              <div className="text-emerald-800 font-bold">
+                {(canonical?.concept_graph?.counts?.covered ?? 0)} Covered
+              </div>
+              <div className="text-[11px] text-emerald-700 mt-0.5">Confirmed concepts</div>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
+              <div className="text-amber-800 font-bold">
+                {(canonical?.concept_graph?.counts?.partial ?? 0)} Partial
+              </div>
+              <div className="text-[11px] text-amber-700 mt-0.5">Carried to next class</div>
+            </div>
+            <div className="rounded-xl border border-gray-200 bg-gray-50 p-2.5">
+              <div className="text-ink-primary font-bold">
+                {(canonical?.concept_graph?.counts?.pending ?? 0)} Pending
+              </div>
+              <div className="text-[11px] text-ink-muted mt-0.5">Remaining syllabus</div>
+            </div>
+            <div className="rounded-xl border border-brand-teaRose bg-brand-blush/40 p-2.5">
+              <div className="text-brand-roseGold font-bold">
+                {boards.length} Visualizations
+              </div>
+              <div className="text-[11px] text-ink-secondary mt-0.5">
+                {(canonical?.references?.length ?? 0)} textbook refs
+              </div>
+            </div>
+          </div>
+
+          {(canonical?.pending_approvals_count ?? 0) > 0 && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              {canonical?.pending_approvals_count} concept update(s) awaiting teacher confirmation in the Syllabus Progress panel.
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-brand-teaRose/50">
+            <div className="flex flex-wrap items-center gap-2">
+              <SecondaryButton onClick={() => handleGeneratePdf(true)} disabled={generatingPdf}>
+                Download Lecture Notes
+              </SecondaryButton>
+              <SecondaryButton
+                onClick={() => {
+                  setStopConfirmOpen(false);
+                  setVizModalOpen(true);
+                }}
+                disabled={boards.length === 0 && !canonical?.sections?.length}
+              >
+                Download Visualizations
+              </SecondaryButton>
+              {onNavigate && (
+                <SecondaryButton
+                  onClick={() => {
+                    setStopConfirmOpen(false);
+                    onNavigate('question-bank');
+                  }}
+                >
+                  View Question Bank
+                </SecondaryButton>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <SecondaryButton onClick={() => setStopConfirmOpen(false)}>Cancel</SecondaryButton>
+              <PrimaryButton accent="red" onClick={handleStopLecture} disabled={stopping}>
+                {stopping ? 'Saving...' : 'Save Lecture'}
+              </PrimaryButton>
+            </div>
+          </div>
+        </div>
+      </Modal>
 
       {/* Separate Visualization Export Modal */}
       <Modal

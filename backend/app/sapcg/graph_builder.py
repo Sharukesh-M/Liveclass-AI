@@ -12,6 +12,7 @@ from app.database.models import (
     ExamQuestion,
     QuestionConceptMapping,
     Subject,
+    Subtopic,
     TextbookFigure,
     Topic,
     Unit,
@@ -33,7 +34,11 @@ def _clean_concept_title(raw: str) -> str:
     return cleaned[:240]
 
 
-def build_initial_concept_graph(db: Session, subject_id: str) -> dict[str, Any]:
+def build_initial_concept_graph(
+    db: Session,
+    subject_id: str,
+    source_scope: str = "official_syllabus",
+) -> dict[str, Any]:
     """
     Module A: Builds or enriches the pre-class Syllabus-Anchored Concept Graph
     for a subject from its Units, Topics, and indexed Textbook headings/chunks.
@@ -134,12 +139,55 @@ def build_initial_concept_graph(db: Session, subject_id: str) -> dict[str, Any]:
                     coverage_state=initial_state,
                     confidence_score=0.0,
                     order_index=order_cursor,
+                    is_approved=True,
+                    source_scope=source_scope,
                 )
                 db.add(node)
                 db.flush()
                 by_title[key] = node
                 created_nodes += 1
                 order_cursor += 1
+
+            # Create child ConceptNodes for Subtopics under this Topic
+            subtopics = db.query(Subtopic).filter(Subtopic.topic_id == t.id).order_by(Subtopic.order_index.asc()).all()
+            for sub in subtopics:
+                sub_clean = _clean_concept_title(sub.title)
+                if not sub_clean or sub_clean.lower() in by_title:
+                    continue
+                s_doc_id, s_doc_title, s_page_no, s_snippet = _find_best_textbook_anchor(sub_clean, unit.id)
+                sub_node = ConceptNode(
+                    subject_id=subject_id,
+                    unit_id=unit.id,
+                    topic_id=t.id,
+                    subtopic_id=sub.id,
+                    parent_concept_id=node.id,
+                    title=sub_clean,
+                    subtopic=clean,
+                    description=s_snippet,
+                    keywords=extract_keywords(f"{clean} {sub_clean} {s_snippet}", top_n=8),
+                    source_document_id=s_doc_id,
+                    textbook_source=s_doc_title,
+                    textbook_page=sub.page_number or s_page_no,
+                    coverage_state="pending",
+                    confidence_score=0.0,
+                    order_index=order_cursor,
+                    is_approved=True,
+                    source_scope=source_scope,
+                )
+                db.add(sub_node)
+                db.flush()
+                by_title[sub_clean.lower()] = sub_node
+                created_nodes += 1
+                order_cursor += 1
+                _ensure_edge(
+                    db=db,
+                    subject_id=subject_id,
+                    source_id=sub_node.id,
+                    target_id=node.id,
+                    label="part_of",
+                    source_kind="textbook",
+                    confidence=0.95,
+                )
 
             # Create sequential syllabus prerequisite edge within unit
             if unit_prev_node is not None and unit_prev_node.id != node.id:
@@ -154,34 +202,37 @@ def build_initial_concept_graph(db: Session, subject_id: str) -> dict[str, Any]:
                 )
             unit_prev_node = node
 
-    # 2. Extract distinct textbook section headings when syllabus has few topics
+    # 2. Extract textbook section headings ONLY when no Units/Topics exist yet (never pollute an approved syllabus)
     seen_headings: set[str] = set()
-    for ch, doc in chunk_rows:
-        hd = _clean_concept_title(ch.heading)
-        if not hd or len(hd) < 4 or hd.lower() in seen_headings or hd.lower() in by_title:
-            continue
-        seen_headings.add(hd.lower())
-        node = ConceptNode(
-            subject_id=subject_id,
-            unit_id=ch.unit_id,
-            title=hd,
-            subtopic=ch.chapter or doc.title,
-            description=ch.content[:260].strip(),
-            keywords=extract_keywords(f"{hd} {ch.content}", top_n=8),
-            source_document_id=doc.id,
-            textbook_source=doc.title,
-            textbook_page=int(ch.page_number),
-            coverage_state="pending",
-            confidence_score=0.0,
-            order_index=order_cursor,
-        )
-        db.add(node)
-        db.flush()
-        by_title[hd.lower()] = node
-        created_nodes += 1
-        order_cursor += 1
-        if len(seen_headings) >= 24:
-            break
+    if len(units) == 0:
+        for ch, doc in chunk_rows:
+            hd = _clean_concept_title(ch.heading)
+            if not hd or len(hd) < 4 or hd.lower() in seen_headings or hd.lower() in by_title:
+                continue
+            seen_headings.add(hd.lower())
+            node = ConceptNode(
+                subject_id=subject_id,
+                unit_id=ch.unit_id,
+                title=hd,
+                subtopic=ch.chapter or doc.title,
+                description=ch.content[:260].strip(),
+                keywords=extract_keywords(f"{hd} {ch.content}", top_n=8),
+                source_document_id=doc.id,
+                textbook_source=doc.title,
+                textbook_page=int(ch.page_number),
+                coverage_state="pending",
+                confidence_score=0.0,
+                order_index=order_cursor,
+                is_approved=False,
+                source_scope="textbook_derived",
+            )
+            db.add(node)
+            db.flush()
+            by_title[hd.lower()] = node
+            created_nodes += 1
+            order_cursor += 1
+            if len(seen_headings) >= 24:
+                break
 
     db.commit()
 

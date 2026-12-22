@@ -77,6 +77,13 @@ def ensure_schema_columns(engine) -> None:
             ("voiced_duration_sec", "FLOAT DEFAULT 0.0"),
             ("quality_score", "FLOAT DEFAULT 0.0"),
         ],
+        "uploaded_documents": [
+            ("content_hash", "VARCHAR(64) DEFAULT ''"),
+        ],
+        "document_chunks": [
+            ("topic_id", "VARCHAR(36)"),
+            ("subtopic_id", "VARCHAR(36)"),
+        ],
         "lecture_sessions": [
             ("require_teacher_approval", "BOOLEAN DEFAULT FALSE" if is_pg else "INTEGER DEFAULT 0"),
             ("visual_budget_max_cards", "INTEGER DEFAULT 3"),
@@ -87,6 +94,13 @@ def ensure_schema_columns(engine) -> None:
             ("manual_layout_overrides", "JSON DEFAULT '{}'" if not is_pg else "JSONB DEFAULT '{}'::jsonb"),
             ("audio_source_mode", "VARCHAR(32) DEFAULT 'laptop'"),
             ("wireless_pairing_id", "VARCHAR(64)"),
+            ("class_id", "VARCHAR(36)"),
+            ("section_id", "VARCHAR(36)"),
+            ("syllabus_id", "VARCHAR(36)"),
+            ("topic_id", "VARCHAR(36)"),
+            ("subtopic_id", "VARCHAR(36)"),
+            ("planned_concept_ids", "JSON DEFAULT '[]'" if not is_pg else "JSONB DEFAULT '[]'::jsonb"),
+            ("discussed_concept_ids", "JSON DEFAULT '[]'" if not is_pg else "JSONB DEFAULT '[]'::jsonb"),
         ],
         "generated_contents": [
             ("concept_id", "VARCHAR(36)"),
@@ -98,9 +112,12 @@ def ensure_schema_columns(engine) -> None:
         "concept_nodes": [
             ("teaching_state", "VARCHAR(32) DEFAULT 'PENDING'"),
             ("parent_concept_id", "VARCHAR(36)"),
+            ("subtopic_id", "VARCHAR(36)"),
             ("teacher_explanation", "TEXT DEFAULT ''"),
             ("attached_figure_ids", "JSON DEFAULT '[]'" if not is_pg else "JSONB DEFAULT '[]'::jsonb"),
             ("associated_viz_type", "VARCHAR(40) DEFAULT ''"),
+            ("is_approved", "BOOLEAN DEFAULT TRUE" if is_pg else "INTEGER DEFAULT 1"),
+            ("source_scope", "VARCHAR(32) DEFAULT 'official_syllabus'"),
         ],
     }
 

@@ -49,11 +49,17 @@ from app.reports.generator import build_lecture_report_data
 from app.speaker.verifier import verify_teacher_speaker
 from app.stt.whisper_engine import (
     apply_contextual_vocabulary_correction,
+    classify_stt_confidence,
     deduplicate_overlap_transcript,
+    is_incomplete_or_noisy_transcript,
     stt_engine,
+    suggest_contextual_vocabulary_corrections,
 )
+from app.utils.logger import get_logger
 from app.utils.metrics import record_latency
 from app.websocket.manager import ws_manager
+
+logger = get_logger("api.lectures")
 
 router = APIRouter(prefix="/api/lectures", tags=["lectures"])
 
@@ -134,6 +140,10 @@ def create_lecture(req: LectureCreate, db: Session = Depends(get_db)):
     session = LectureSession(
         subject_id=req.subject_id or None,
         unit_id=req.unit_id or None,
+        class_id=req.class_id or None,
+        section_id=req.section_id or None,
+        syllabus_id=req.syllabus_id or None,
+        planned_concept_ids=req.planned_concept_ids,
         chapter=req.chapter,
         institution_name=req.institution_name,
         department=req.department,
@@ -404,6 +414,33 @@ def _build_session_stt_vocabulary(db: Session, session: LectureSession) -> tuple
     return prompt, dedup_terms, subject_name
 
 
+def _load_confirmed_corrections(db: Session, subject_id: str | None) -> dict[str, str]:
+    """Load prior teacher-confirmed phrase corrections for this subject (if any)."""
+    q = (
+        db.query(TranscriptSegment)
+        .join(LectureSession, TranscriptSegment.session_id == LectureSession.id)
+        .filter(
+            TranscriptSegment.is_corrected.is_(True),
+            TranscriptSegment.corrected_text != "",
+        )
+    )
+    if subject_id:
+        q = q.filter(LectureSession.subject_id == subject_id)
+    rows = q.order_by(TranscriptSegment.created_at.desc()).limit(40).all()
+    mapping: dict[str, str] = {}
+    for r in rows:
+        orig = (r.original_text or "").strip()
+        corr = (r.corrected_text or "").strip()
+        if not orig or not corr or orig.lower() == corr.lower():
+            continue
+        # Only store concise phrase-level pairs where a specific term changed
+        orig_words = orig.split()
+        corr_words = corr.split()
+        if len(orig_words) <= 6 and len(corr_words) <= 6:
+            mapping[orig] = corr
+    return mapping
+
+
 async def process_lecture_audio_samples(
     db: Session,
     session: LectureSession,
@@ -419,6 +456,62 @@ async def process_lecture_audio_samples(
     Audio Input -> Noise Suppression & VAD -> Registered Teacher Verification
     -> Accepted Teacher Speech ONLY -> Faster-Whisper -> Lecture Intelligence -> SA-PCG.
     """
+    # Prevent duplicate or stale out-of-order audio chunks from corrupting transcript order
+    existing_same_idx = (
+        db.query(TranscriptSegment)
+        .filter(
+            TranscriptSegment.session_id == session.id,
+            TranscriptSegment.chunk_index == chunk_index,
+        )
+        .first()
+    )
+    if existing_same_idx is not None:
+        logger.info(
+            "AUDIO_CHUNK_DUPLICATE session=%s chunk=%d start=%.2f end=%.2f",
+            session.id,
+            chunk_index,
+            start_sec,
+            end_sec,
+        )
+        return {
+            "processed": False,
+            "ignored": True,
+            "duplicate_chunk": True,
+            "chunk_index": chunk_index,
+        }
+
+    latest_seg = (
+        db.query(TranscriptSegment)
+        .filter(TranscriptSegment.session_id == session.id)
+        .order_by(TranscriptSegment.chunk_index.desc())
+        .first()
+    )
+    if latest_seg is not None and (chunk_index < latest_seg.chunk_index or end_sec <= latest_seg.start_sec):
+        logger.warning(
+            "AUDIO_CHUNK_OUT_OF_ORDER session=%s chunk=%d latest=%d start=%.2f end=%.2f",
+            session.id,
+            chunk_index,
+            latest_seg.chunk_index,
+            start_sec,
+            end_sec,
+        )
+        return {
+            "processed": False,
+            "ignored": True,
+            "out_of_order": True,
+            "chunk_index": chunk_index,
+        }
+
+    duration_sec = max(0.0, float(end_sec) - float(start_sec))
+    logger.info(
+        "AUDIO_CHUNK_RECEIVED session=%s chunk=%d start=%.2f end=%.2f duration=%.2fs sr=16000",
+        session.id,
+        chunk_index,
+        start_sec,
+        end_sec,
+        duration_sec,
+    )
+
     cleaned = suppress_noise(samples_16k, 16000, enabled=session.noise_suppression_enabled)
     metrics = detect_voice_activity(cleaned, 16000)
 
@@ -615,6 +708,10 @@ async def process_lecture_audio_samples(
 
     stt_samples = speaker_res.filtered_teacher_samples if speaker_res.filtered_teacher_samples is not None else cleaned
     stt_prompt, domain_terms, subj_name = _build_session_stt_vocabulary(db, session)
+    if latest_seg is not None:
+        prev_tail = (latest_seg.corrected_text or latest_seg.original_text or "").strip()[-160:]
+        if prev_tail:
+            stt_prompt = f"{stt_prompt} Recent context: {prev_tail}"
     stt_t0 = time.perf_counter()
     stt_res = await asyncio.to_thread(
         stt_engine.transcribe,
@@ -654,11 +751,17 @@ async def process_lecture_audio_samples(
             "verification_status": verification_status,
         }
 
-    corrected_text, was_corrected, _ = apply_contextual_vocabulary_correction(
+    confirmed_map = _load_confirmed_corrections(db, session.subject_id)
+    sug_res = suggest_contextual_vocabulary_corrections(
         deduped,
         domain_terms=domain_terms,
         subject_hint=f"{subj_name} {session.title} {session.chapter}",
+        stt_confidence=stt_res.confidence,
+        confirmed_corrections=confirmed_map,
     )
+    auto_applied = bool(sug_res.get("auto_applied"))
+    needs_confirmation = bool(sug_res.get("needs_confirmation"))
+    suggested_text = str(sug_res.get("suggested_text") or "") if sug_res.get("has_suggestions") else ""
 
     seg = TranscriptSegment(
         session_id=session.id,
@@ -666,8 +769,8 @@ async def process_lecture_audio_samples(
         start_sec=start_sec,
         end_sec=end_sec,
         original_text=deduped,
-        corrected_text=corrected_text if was_corrected else "",
-        is_corrected=was_corrected,
+        corrected_text=suggested_text if auto_applied else "",
+        is_corrected=auto_applied,
         speaker_label=speaker_res.speaker_label,
         speaker_confidence=speaker_res.confidence,
         stt_confidence=stt_res.confidence,
@@ -679,6 +782,25 @@ async def process_lecture_audio_samples(
     db.refresh(seg)
 
     effective_text = seg.corrected_text or seg.original_text
+    stt_tier = classify_stt_confidence(stt_res.confidence)
+    incomplete, incomplete_reason = is_incomplete_or_noisy_transcript(effective_text, stt_res.confidence)
+    low_confidence_blocked = stt_res.confidence > 0.0 and stt_tier == "low" and not auto_applied
+    skip_reason = incomplete_reason or ("low_stt_confidence" if low_confidence_blocked else "")
+
+    logger.info(
+        "STT_PROCESSED session=%s chunk=%d spk=%s(%.2f) stt_conf=%.3f(%s) corrected=%s needs_confirm=%s skip=%s text=%r",
+        session.id,
+        chunk_index,
+        speaker_res.speaker_label,
+        speaker_res.confidence,
+        stt_res.confidence,
+        stt_tier,
+        auto_applied,
+        needs_confirmation,
+        skip_reason or "none",
+        effective_text[:120],
+    )
+
     seg_payload = {
         "id": seg.id,
         "chunk_index": seg.chunk_index,
@@ -686,26 +808,50 @@ async def process_lecture_audio_samples(
         "end_sec": seg.end_sec,
         "original_text": seg.original_text,
         "corrected_text": seg.corrected_text,
+        "suggested_text": suggested_text,
+        "needs_confirmation": needs_confirmation,
+        "correction_suggestions": sug_res.get("suggestions") or [],
         "display_text": effective_text,
         "is_corrected": seg.is_corrected,
         "speaker_label": seg.speaker_label,
         "speaker_confidence": seg.speaker_confidence,
         "stt_confidence": seg.stt_confidence,
+        "stt_confidence_tier": stt_tier,
         "is_uncertain": seg.is_uncertain,
+        "generation_skipped_reason": skip_reason,
     }
     await ws_manager.emit(session.id, "transcript_update", seg_payload)
 
     generated = None
-    if speaker_res.speaker_label == "teacher":
+    if speaker_res.speaker_label == "teacher" and not incomplete and not low_confidence_blocked:
         cmd_res = await _maybe_handle_voice_screen_command(db, session, effective_text)
         if cmd_res is not None:
             generated = cmd_res
         else:
-            should_run, window_text = should_trigger_generation(session.id, effective_text)
+            should_run, window_text = should_trigger_generation(
+                session.id, effective_text, stt_confidence=stt_res.confidence
+            )
             if should_run:
                 generated = await process_transcript_window(
                     db, session, window_text, end_sec, transcript_segment_id=seg.id
                 )
+            else:
+                await ws_manager.emit(
+                    session.id,
+                    "pipeline_status",
+                    {"status": "listening_for_more", "message": "Listening for more explanation"},
+                )
+    elif speaker_res.speaker_label == "teacher":
+        status_msg = (
+            "Transcript requires confirmation"
+            if (needs_confirmation or low_confidence_blocked)
+            else "Listening for more explanation"
+        )
+        await ws_manager.emit(
+            session.id,
+            "pipeline_status",
+            {"status": "awaiting_confirmation" if low_confidence_blocked else "listening_for_more", "message": status_msg},
+        )
 
     return {
         "processed": True,

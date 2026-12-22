@@ -159,6 +159,10 @@ class TopicCoverageUpdate(BaseModel):
 class LectureCreate(BaseModel):
     subject_id: str | None = None
     unit_id: str | None = None
+    class_id: str | None = None
+    section_id: str | None = None
+    syllabus_id: str | None = None
+    planned_concept_ids: list[str] = Field(default_factory=list)
     chapter: str = ""
     institution_name: str = ""
     department: str = ""

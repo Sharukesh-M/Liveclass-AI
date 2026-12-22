@@ -47,13 +47,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [reminderData, setReminderData] = useState<{
+    has_timetable: boolean;
+    reminders: Array<Record<string, unknown>>;
+    todays_classes: Array<Record<string, unknown>>;
+  } | null>(null);
+  const [snoozedIds, setSnoozedIds] = useState<Record<string, boolean>>({});
 
   const load = async (attempt = 0) => {
     if (attempt === 0) setLoading(true);
     setError('');
     try {
-      const res = await api.dashboard();
+      const [res, remRes] = await Promise.all([
+        api.dashboard(),
+        api.getUpcomingReminders().catch(() => null),
+      ]);
       setData(res);
+      if (remRes) setReminderData(remRes);
       setLoading(false);
     } catch (err) {
       if (attempt < 5) {
@@ -145,6 +155,98 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           icon={<Clock className="h-5 w-5" />}
         />
       </div>
+
+      {/* 15-Minute Smart Class Reminders & Today's Classes */}
+      {reminderData &&
+        reminderData.reminders
+          .filter((r) => !snoozedIds[String(r.slot_id || '')])
+          .map((r) => (
+            <section
+              key={String(r.slot_id)}
+              className="rounded-2xl border border-brand-roseGold/60 bg-brand-blush/60 p-4 shadow-card flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="space-y-1 min-w-[240px]">
+                <div className="text-xs font-bold uppercase tracking-wide text-brand-roseGold">
+                  Upcoming Class Reminder ({String(r.minutes_until_start)} min)
+                </div>
+                <p className="text-sm font-medium text-ink-primary">{String(r.message || '')}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <SecondaryButton
+                  onClick={() =>
+                    setSnoozedIds((prev) => ({ ...prev, [String(r.slot_id || '')]: true }))
+                  }
+                >
+                  Remind Me Later
+                </SecondaryButton>
+                <PrimaryButton accent="red" onClick={() => onNavigate('new-lecture')}>
+                  Start Class
+                </PrimaryButton>
+              </div>
+            </section>
+          ))}
+
+      {reminderData && (
+        <section className="rounded-2xl border border-brand-teaRose/60 bg-white p-5 shadow-card">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 className="font-display text-base font-bold text-ink-primary">Today&apos;s Classes</h3>
+              <p className="text-xs text-ink-muted">
+                Your scheduled classes, section progress, and recommended next concept
+              </p>
+            </div>
+            <SecondaryButton onClick={() => onNavigate('subjects')}>
+              {reminderData.has_timetable ? 'Manage Classes & Timetable' : 'Set Up Timetable'}
+            </SecondaryButton>
+          </div>
+          {!reminderData.has_timetable ? (
+            <p className="text-xs text-ink-muted">
+              No timetable configured yet. Add your classes, sections, and class timings under My Classes to enable 15-minute reminders.
+            </p>
+          ) : reminderData.todays_classes.length === 0 ? (
+            <p className="text-xs text-ink-muted">No classes scheduled for today.</p>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {reminderData.todays_classes.map((tc) => {
+                const rec = tc.recommended_next_concept as Record<string, unknown> | null;
+                return (
+                  <div
+                    key={String(tc.slot_id)}
+                    className="rounded-xl border border-brand-teaRose/60 bg-brand-blush/25 p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-ink-primary">
+                        {String(tc.class_name)} · {String(tc.section_name)}
+                      </span>
+                      <span className="text-[11px] font-medium text-brand-roseGold">
+                        {String(tc.start_time)}{tc.end_time ? `–${String(tc.end_time)}` : ''}
+                      </span>
+                    </div>
+                    <div className="text-xs font-medium text-ink-secondary">
+                      {String(tc.subject_name)} · {String(tc.progress_pct || 0)}% Complete
+                    </div>
+                    <div className="text-xs text-ink-muted">
+                      Last completed: <span className="text-ink-primary">{String(tc.last_completed_concept || 'None yet')}</span>
+                    </div>
+                    {rec && (
+                      <div className="rounded-lg bg-white border border-brand-teaRose/50 px-2.5 py-1.5 text-xs text-ink-primary">
+                        <span className="font-semibold text-brand-roseGold">Next Concept:</span> {String(rec.title)}
+                      </div>
+                    )}
+                    <PrimaryButton
+                      accent="red"
+                      onClick={() => onNavigate('new-lecture')}
+                      className="w-full justify-center"
+                    >
+                      Start Class
+                    </PrimaryButton>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* SA-PCG Syllabus Coverage & Question Bank Overview */}
       {(data.concept_overview || data.question_bank_overview) && (

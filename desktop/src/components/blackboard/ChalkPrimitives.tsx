@@ -316,10 +316,33 @@ interface ParsedGraph {
   arrayFocusLabel?: string;
 }
 
-function clampLabel(raw: string, maxLen = 22): string {
-  const clean = (raw || '').replace(/["`]/g, '').replace(/\s+/g, ' ').trim();
+function cleanLabel(raw: string): string {
+  return (raw || '').replace(/["`]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function clampLabel(raw: string, maxLen = 28): string {
+  const clean = cleanLabel(raw);
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, maxLen - 1).trim()}…`;
+}
+
+function wrapNodeLines(raw: string, maxCharsPerLine = 20): string[] {
+  const clean = cleanLabel(raw);
+  if (!clean) return [];
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const w of words) {
+    const candidate = current ? `${current} ${w}` : w;
+    if (candidate.length <= maxCharsPerLine || !current) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = w;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.slice(0, 3);
 }
 
 /**
@@ -358,7 +381,7 @@ function parseChalkDiagramData(section: CanonicalSection): ParsedGraph {
       if (/^(flowchart|graph|digraph|subgraph|end|%%)/i.test(ln)) continue;
       let nm: RegExpExecArray | null;
       while ((nm = nodeDefRe.exec(ln)) !== null) {
-        const lbl = clampLabel(nm[2] || nm[3] || nm[4] || nm[1]);
+        const lbl = cleanLabel(nm[2] || nm[3] || nm[4] || nm[1]);
         if (lbl && lbl !== 'Output') {
           nodesMap.set(nm[1], lbl);
         } else if (!nodesMap.has(nm[1])) {
@@ -369,9 +392,9 @@ function parseChalkDiagramData(section: CanonicalSection): ParsedGraph {
       while ((em = edgeRe.exec(ln)) !== null) {
         const u = em[1];
         const v = em[3];
-        if (!nodesMap.has(u)) nodesMap.set(u, clampLabel(u));
-        if (!nodesMap.has(v)) nodesMap.set(v, clampLabel(v));
-        edges.push({ from: u, to: v, label: em[2] ? clampLabel(em[2], 14) : undefined });
+        if (!nodesMap.has(u)) nodesMap.set(u, cleanLabel(u));
+        if (!nodesMap.has(v)) nodesMap.set(v, cleanLabel(v));
+        edges.push({ from: u, to: v, label: em[2] ? cleanLabel(em[2]) : undefined });
       }
     }
 
@@ -388,22 +411,22 @@ function parseChalkDiagramData(section: CanonicalSection): ParsedGraph {
   // 3. Deterministic fallback diagram directly from section's actual concepts/steps/variables
   const items: string[] = [];
   if (section.formula?.variables?.length) {
-    items.push(clampLabel(section.title, 20));
-    section.formula.variables.slice(0, 3).forEach((v) => items.push(clampLabel(`${v.symbol}: ${v.meaning}`, 20)));
+    items.push(cleanLabel(section.title));
+    section.formula.variables.slice(0, 3).forEach((v) => items.push(cleanLabel(`${v.symbol}: ${v.meaning}`)));
   } else if (section.examples?.length) {
-    items.push(clampLabel(section.examples[0].problem, 20));
-    (section.examples[0].steps || []).slice(0, 2).forEach((st) => items.push(clampLabel(st, 20)));
-    if (section.examples[0].final_answer) items.push(clampLabel(section.examples[0].final_answer, 20));
+    items.push(cleanLabel(section.examples[0].problem));
+    (section.examples[0].steps || []).slice(0, 2).forEach((st) => items.push(cleanLabel(st)));
+    if (section.examples[0].final_answer) items.push(cleanLabel(section.examples[0].final_answer));
   } else if (section.bullet_points?.length) {
-    items.push(clampLabel(section.title, 20));
-    section.bullet_points.slice(0, 3).forEach((b) => items.push(clampLabel(b, 20)));
+    items.push(cleanLabel(section.title));
+    section.bullet_points.slice(0, 3).forEach((b) => items.push(cleanLabel(b)));
   } else if (section.definitions?.length) {
-    section.definitions.slice(0, 3).forEach((d) => items.push(clampLabel(d.term, 20)));
+    section.definitions.slice(0, 3).forEach((d) => items.push(cleanLabel(d.term)));
   }
 
   const deduped = items.filter(Boolean).slice(0, 4);
   if (deduped.length < 2) {
-    deduped.push(clampLabel(section.subtopic || section.topic || 'Core Idea', 20));
+    deduped.push(cleanLabel(section.subtopic || section.topic || 'Core Idea'));
   }
 
   const nodes = deduped.map((label, idx) => ({
@@ -561,8 +584,11 @@ export const ChalkDiagramCanvas: React.FC<{
   // Flowchart / Relationship Diagram (up to 6 nodes cleanly placed in 2x3 or 2x2 grid)
   const nodes = graph.nodes;
   const cols = nodes.length <= 2 ? nodes.length : 2;
-  const boxW = cols === 1 ? 260 : 185;
-  const boxH = 50;
+  const boxW = cols === 1 ? 280 : 198;
+  const nodeLines = nodes.map((n) => wrapNodeLines(n.label, cols === 1 ? 28 : 20));
+  const maxLines = Math.max(1, ...nodeLines.map((ls) => ls.length));
+  const boxH = Math.max(52, 20 + maxLines * 17);
+  const rowStep = boxH + 30;
   const posMap = new Map<string, { x: number; y: number }>();
 
   nodes.forEach((n, idx) => {
@@ -570,13 +596,13 @@ export const ChalkDiagramCanvas: React.FC<{
     const col = idx % cols;
     // Snake left-to-right then right-to-left on row 2 for clean natural flow
     const visualCol = row % 2 === 1 && cols === 2 ? 1 - col : col;
-    const x = cols === 1 ? 90 : visualCol === 0 ? 22 : 246;
-    const y = 16 + row * 82;
+    const x = cols === 1 ? 88 : visualCol === 0 ? 16 : 242;
+    const y = 16 + row * rowStep;
     posMap.set(n.id, { x, y });
   });
 
   const rowsCount = Math.max(1, Math.ceil(nodes.length / cols));
-  const svgH = Math.max(96, rowsCount * 82 + 14);
+  const svgH = Math.max(100, rowsCount * rowStep + 14);
 
   return (
     <div className="my-1">
@@ -678,13 +704,17 @@ export const ChalkDiagramCanvas: React.FC<{
               />
               <text
                 x={p.x + boxW / 2}
-                y={p.y + boxH / 2 + 5}
+                y={p.y + boxH / 2 - ((nodeLines[idx]?.length || 1) - 1) * 8 + 4}
                 textAnchor="middle"
                 fill={n.highlight ? CHALK.yellow : CHALK.white}
-                fontSize="15.5"
+                fontSize="14.5"
                 className="chalk-handwriting font-bold"
               >
-                {n.label}
+                {(nodeLines[idx] || [n.label]).map((line, lIdx) => (
+                  <tspan key={lIdx} x={p.x + boxW / 2} dy={lIdx === 0 ? 0 : 17}>
+                    {line}
+                  </tspan>
+                ))}
               </text>
             </g>
           );
@@ -808,8 +838,9 @@ export const ChalkHorizontalSequence: React.FC<{
           const x = 16 + idx * colW;
           const bw = colW - 34;
           const revealed = revealStage >= idx + 1;
-          const label = clampLabel(st.title, 18);
-          const detail = st.detail ? clampLabel(st.detail, 26) : '';
+          const titleLines = wrapNodeLines(st.title, 16);
+          const detailLines = st.detail ? wrapNodeLines(st.detail, 20).slice(0, 2) : [];
+          const boxH = Math.max(48, 16 + titleLines.length * 16);
           return (
             <g key={idx} style={{ opacity: revealed ? 1 : 0.12, transition: 'opacity 0.35s' }}>
               <circle cx={x + 14} cy="20" r="12" fill="none" stroke={CHALK.pink} strokeWidth="2" />
@@ -820,26 +851,41 @@ export const ChalkHorizontalSequence: React.FC<{
                 x={x}
                 y="40"
                 width={bw}
-                height="48"
+                height={boxH}
                 rx="8"
                 fill="rgba(255,255,255,0.03)"
                 stroke={idx === 0 ? CHALK.yellow : CHALK.white}
                 strokeWidth="2"
-                strokeDasharray={2 * (bw + 48)}
-                strokeDashoffset={revealed ? 0 : 2 * (bw + 48)}
+                strokeDasharray={2 * (bw + boxH)}
+                strokeDashoffset={revealed ? 0 : 2 * (bw + boxH)}
                 style={{ transition: 'stroke-dashoffset 0.45s ease-out' }}
               />
-              <text x={x + bw / 2} y="69" textAnchor="middle" fill={idx === 0 ? CHALK.yellow : CHALK.white} fontSize="16" className="chalk-handwriting font-bold">
-                {label}
+              <text
+                x={x + bw / 2}
+                y={40 + boxH / 2 - (titleLines.length - 1) * 8 + 4}
+                textAnchor="middle"
+                fill={idx === 0 ? CHALK.yellow : CHALK.white}
+                fontSize="14.5"
+                className="chalk-handwriting font-bold"
+              >
+                {titleLines.map((line, lIdx) => (
+                  <tspan key={lIdx} x={x + bw / 2} dy={lIdx === 0 ? 0 : 16}>
+                    {line}
+                  </tspan>
+                ))}
               </text>
-              {detail && (
-                <text x={x + bw / 2} y="114" textAnchor="middle" fill={CHALK.blue} fontSize="13" className="chalk-handwriting">
-                  {detail}
+              {detailLines.length > 0 && (
+                <text x={x + bw / 2} y={40 + boxH + 18} textAnchor="middle" fill={CHALK.blue} fontSize="12.5" className="chalk-handwriting">
+                  {detailLines.map((line, dIdx) => (
+                    <tspan key={dIdx} x={x + bw / 2} dy={dIdx === 0 ? 0 : 14}>
+                      {line}
+                    </tspan>
+                  ))}
                 </text>
               )}
               {idx < capped.length - 1 && (
                 <path
-                  d={`M ${x + bw + 4} 64 L ${x + colW - 4} 64`}
+                  d={`M ${x + bw + 4} ${40 + boxH / 2} L ${x + colW - 4} ${40 + boxH / 2}`}
                   stroke={CHALK.pink}
                   strokeWidth="2.2"
                   markerEnd={revealed ? `url(#hseq-arr-${rawId})` : undefined}
@@ -1041,7 +1087,7 @@ export const ChalkMindMapDiagram: React.FC<{
       ...(section.definitions || []).map((d) => d.term),
       ...(section.bullet_points || []),
     ].filter(Boolean);
-    return raw.slice(0, 6).map((b) => clampLabel(b, 20));
+    return raw.slice(0, 6).map((b) => cleanLabel(b));
   }, [section]);
 
   useEffect(() => {
@@ -1077,6 +1123,8 @@ export const ChalkMindMapDiagram: React.FC<{
         {branches.map((lbl, idx) => {
           const p = coords[idx];
           const revealed = revealStage >= idx + 2;
+          const bLines = wrapNodeLines(lbl, 18).slice(0, 2);
+          const bHeight = bLines.length > 1 ? 46 : 36;
           return (
             <g key={idx} style={{ opacity: revealed ? 1 : 0.14, transition: 'opacity 0.35s' }}>
               <path
@@ -1086,16 +1134,24 @@ export const ChalkMindMapDiagram: React.FC<{
                 strokeWidth="1.9"
                 markerEnd={`url(#mm-arr-${rawId})`}
               />
-              <rect x={p.x - 78} y={p.y - 18} width="156" height="36" rx="12" fill="#182420" stroke={CHALK.blue} strokeWidth="1.8" />
-              <text x={p.x} y={p.y + 5} textAnchor="middle" fill={CHALK.white} fontSize="14" className="chalk-handwriting font-bold">
-                {lbl}
+              <rect x={p.x - 84} y={p.y - bHeight / 2} width="168" height={bHeight} rx="12" fill="#182420" stroke={CHALK.blue} strokeWidth="1.8" />
+              <text x={p.x} y={p.y + (bLines.length > 1 ? -4 : 5)} textAnchor="middle" fill={CHALK.white} fontSize="13.5" className="chalk-handwriting font-bold">
+                {bLines.map((line, lIdx) => (
+                  <tspan key={lIdx} x={p.x} dy={lIdx === 0 ? 0 : 16}>
+                    {line}
+                  </tspan>
+                ))}
               </text>
             </g>
           );
         })}
-        <ellipse cx={cx} cy={cy} rx="92" ry="30" fill="#141F1B" stroke={CHALK.yellow} strokeWidth="2.6" />
-        <text x={cx} y={cy + 6} textAnchor="middle" fill={CHALK.yellow} fontSize="17" className="chalk-handwriting font-bold">
-          {clampLabel(section.title, 20)}
+        <ellipse cx={cx} cy={cy} rx="98" ry="32" fill="#141F1B" stroke={CHALK.yellow} strokeWidth="2.6" />
+        <text x={cx} y={cy + (wrapNodeLines(section.title, 18).length > 1 ? -2 : 6)} textAnchor="middle" fill={CHALK.yellow} fontSize="16" className="chalk-handwriting font-bold">
+          {wrapNodeLines(section.title, 18).slice(0, 2).map((line, lIdx) => (
+            <tspan key={lIdx} x={cx} dy={lIdx === 0 ? 0 : 18}>
+              {line}
+            </tspan>
+          ))}
         </text>
       </svg>
     </div>

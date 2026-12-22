@@ -60,6 +60,14 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
   const [newConcept, setNewConcept] = useState({ title: '', subtopic: '', description: '', textbook_page: '' });
   const [generatingPractice, setGeneratingPractice] = useState(false);
 
+  // Classes, Sections & Timetable
+  const [classes, setClasses] = useState<Array<Record<string, unknown>>>([]);
+  const [timetable, setTimetable] = useState<Array<Record<string, unknown>>>([]);
+  const [newClassName, setNewClassName] = useState('');
+  const [newSectionName, setNewSectionName] = useState('');
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [ttForm, setTtForm] = useState({ section_id: '', subject_id: '', day_of_week: 0, start_time: '10:00', end_time: '10:50' });
+
   const loadSubjectIntelligence = async (sid: string) => {
     try {
       const [g, qb] = await Promise.all([api.getConceptGraph(sid), api.listSubjectQuestions(sid)]);
@@ -73,8 +81,17 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
   const loadSubjects = async (preferId?: string) => {
     setLoading(true);
     try {
-      const list = await api.listSubjects();
+      const [list, clsList, ttList] = await Promise.all([
+        api.listSubjects(),
+        api.listClasses().catch(() => []),
+        api.listTimetable().catch(() => []),
+      ]);
       setSubjects(list);
+      setClasses(clsList);
+      setTimetable(ttList);
+      if (clsList.length > 0 && !selectedClassId) {
+        setSelectedClassId(String(clsList[0].id || ''));
+      }
       if (preferId) {
         setSelectedId(preferId);
       } else if (list.length > 0 && (!selectedId || !list.some((s) => s.id === selectedId))) {
@@ -193,6 +210,206 @@ export const SubjectsPage: React.FC<SubjectsPageProps> = ({ initialSubjectId }) 
           New Subject
         </PrimaryButton>
       </div>
+
+      {/* Classes, Sections & Timetable Management */}
+      <section className="rounded-2xl border border-brand-teaRose/70 bg-white p-5 shadow-card space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-base font-bold text-ink-primary">
+              Classes, Sections &amp; Timetable
+            </h3>
+            <p className="text-xs text-ink-muted">
+              Track independent syllabus progress per class &amp; section and configure 15-minute class reminders.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={newClassName}
+              onChange={(e) => setNewClassName(e.target.value)}
+              placeholder="New Class (e.g. Class 10)"
+              className="rounded-xl border border-brand-teaRose px-3 py-1.5 text-xs"
+            />
+            <SecondaryButton
+              onClick={async () => {
+                if (!newClassName.trim()) return;
+                const created = await api.createClass({ name: newClassName.trim() });
+                setNewClassName('');
+                setSelectedClassId(String(created.id || ''));
+                await loadSubjects();
+              }}
+              className="px-3 py-1.5 text-xs"
+            >
+              + Add Class
+            </SecondaryButton>
+          </div>
+        </div>
+
+        {classes.length > 0 && (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-xl border border-brand-teaRose/50 bg-brand-blush/20 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedClassId}
+                  onChange={(e) => setSelectedClassId(e.target.value)}
+                  className="rounded-lg border border-brand-teaRose bg-white px-2.5 py-1 text-xs font-medium"
+                >
+                  {classes.map((c) => (
+                    <option key={String(c.id)} value={String(c.id)}>
+                      {String(c.name)}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={newSectionName}
+                  onChange={(e) => setNewSectionName(e.target.value)}
+                  placeholder="Section (e.g. Section A)"
+                  className="rounded-lg border border-brand-teaRose bg-white px-2.5 py-1 text-xs flex-1 min-w-[120px]"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!selectedClassId || !newSectionName.trim()) return;
+                    await api.createSection(selectedClassId, { name: newSectionName.trim() });
+                    setNewSectionName('');
+                    await loadSubjects();
+                  }}
+                  className="rounded-lg bg-brand-roseGold px-2.5 py-1 text-xs font-semibold text-white"
+                >
+                  + Section
+                </button>
+              </div>
+              <div className="space-y-2">
+                {(
+                  (classes.find((c) => String(c.id) === selectedClassId)?.sections as Array<Record<string, unknown>>) || []
+                ).map((sec) => {
+                  const secSubjects = (sec.subjects as Array<Record<string, unknown>>) || [];
+                  return (
+                    <div key={String(sec.id)} className="rounded-lg bg-white border border-brand-teaRose/50 p-2.5 text-xs space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-ink-primary">{String(sec.name)}</span>
+                        {selected && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.assignSubjectToSection(String(sec.id), { subject_id: selected.id });
+                              await loadSubjects();
+                            }}
+                            className="text-[11px] font-semibold text-brand-roseGold hover:underline"
+                          >
+                            + Assign {selected.code}
+                          </button>
+                        )}
+                      </div>
+                      {secSubjects.length === 0 ? (
+                        <div className="text-[11px] text-ink-muted">No subjects assigned yet.</div>
+                      ) : (
+                        secSubjects.map((asg) => (
+                          <div key={String(asg.id)} className="flex items-center justify-between text-[11px] text-ink-secondary">
+                            <span>
+                              {String(asg.subject_name)} ({String(asg.covered || 0)} covered · {String(asg.partial || 0)} partial)
+                            </span>
+                            <span className="font-semibold text-brand-roseGold">{String(asg.progress_pct || 0)}%</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-brand-teaRose/50 bg-brand-blush/20 p-3.5 space-y-2.5">
+              <div className="text-xs font-bold text-ink-primary">Weekly Timetable (15-Min Reminders)</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={ttForm.section_id}
+                  onChange={(e) => setTtForm({ ...ttForm, section_id: e.target.value })}
+                  className="rounded-lg border border-brand-teaRose bg-white px-2 py-1 text-xs"
+                >
+                  <option value="">Select Section</option>
+                  {classes.flatMap((c) =>
+                    ((c.sections as Array<Record<string, unknown>>) || []).map((sec) => (
+                      <option key={String(sec.id)} value={String(sec.id)}>
+                        {String(c.name)} — {String(sec.name)}
+                      </option>
+                    )),
+                  )}
+                </select>
+                <select
+                  value={ttForm.subject_id}
+                  onChange={(e) => setTtForm({ ...ttForm, subject_id: e.target.value })}
+                  className="rounded-lg border border-brand-teaRose bg-white px-2 py-1 text-xs"
+                >
+                  <option value="">Subject</option>
+                  {subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={ttForm.day_of_week}
+                  onChange={(e) => setTtForm({ ...ttForm, day_of_week: Number(e.target.value) })}
+                  className="rounded-lg border border-brand-teaRose bg-white px-2 py-1 text-xs"
+                >
+                  {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d, idx) => (
+                    <option key={d} value={idx}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="time"
+                  value={ttForm.start_time}
+                  onChange={(e) => setTtForm({ ...ttForm, start_time: e.target.value })}
+                  className="rounded-lg border border-brand-teaRose bg-white px-2 py-1 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const cls = classes.find((c) =>
+                      ((c.sections as Array<Record<string, unknown>>) || []).some((s) => String(s.id) === ttForm.section_id),
+                    );
+                    if (!cls || !ttForm.section_id || !ttForm.subject_id) return;
+                    await api.createTimetableSlot({
+                      class_id: String(cls.id),
+                      section_id: ttForm.section_id,
+                      subject_id: ttForm.subject_id,
+                      day_of_week: ttForm.day_of_week,
+                      start_time: ttForm.start_time,
+                      end_time: ttForm.end_time,
+                    });
+                    await loadSubjects();
+                  }}
+                  className="rounded-lg bg-brand-roseGold px-2.5 py-1 text-xs font-semibold text-white"
+                >
+                  + Add Slot
+                </button>
+              </div>
+              <div className="space-y-1 max-h-32 overflow-y-auto">
+                {timetable.map((sl) => (
+                  <div key={String(sl.id)} className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1 text-[11px] border border-brand-teaRose/40">
+                    <span>
+                      {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][Number(sl.day_of_week || 0)]} {String(sl.start_time)} ·{' '}
+                      <strong>{String(sl.class_name)} {String(sl.section_name)}</strong> — {String(sl.subject_name)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteTimetableSlot(String(sl.id));
+                        await loadSubjects();
+                      }}
+                      className="text-red-600 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
 
       {subjects.length === 0 ? (
         <EmptyState

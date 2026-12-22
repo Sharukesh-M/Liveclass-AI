@@ -17,6 +17,20 @@ def _has_whisper() -> bool:
     return importlib.util.find_spec("faster_whisper") is not None
 
 
+def classify_stt_confidence(confidence: float) -> str:
+    """
+    Classify raw STT confidence into calibrated workflow tiers:
+    - high (>= 0.72): eligible for normal concept analysis
+    - medium (0.45..0.72): analyzed with surrounding context + textbook evidence
+    - low (< 0.45): must not independently trigger a new concept/heading/board
+    """
+    if confidence >= 0.72:
+        return "high"
+    if confidence >= 0.45:
+        return "medium"
+    return "low"
+
+
 @dataclass
 class STTResult:
     text: str
@@ -25,6 +39,7 @@ class STTResult:
     available: bool
     message: str = ""
     confidence: float = 0.0
+    confidence_tier: str = "low"
 
 
 class FasterWhisperEngine:
@@ -84,8 +99,10 @@ class FasterWhisperEngine:
             segments_iter, info = model.transcribe(
                 samples.astype(np.float32),
                 language=language if language and language != "auto" else None,
-                beam_size=3,
-                best_of=2,
+                beam_size=5,
+                best_of=3,
+                repetition_penalty=1.15,
+                no_repeat_ngram_size=3,
                 condition_on_previous_text=False,
                 vad_filter=True,
                 initial_prompt=initial_prompt or "Academic university lecture with technical and mathematical terms.",
@@ -109,6 +126,7 @@ class FasterWhisperEngine:
                 engine="faster-whisper",
                 available=True,
                 confidence=stt_conf,
+                confidence_tier=classify_stt_confidence(stt_conf),
             )
         except Exception as exc:
             logger.warning("Faster-Whisper transcription error: %s", exc)
@@ -160,7 +178,34 @@ _CONTEXTUAL_PHONETIC_RULES: tuple[tuple[re.Pattern[str], str, tuple[str, ...]], 
     (re.compile(r"\bdock type\b", re.IGNORECASE), "DOCTYPE", ("html", "tag", "web", "document")),
     (re.compile(r"\bjava script\b", re.IGNORECASE), "JavaScript", ()),
     (re.compile(r"\bpie chart\b", re.IGNORECASE), "PyTorch", ("neural", "tensor", "deep learning", "model")),
+    (re.compile(r"\blaunch\s+lm\b", re.IGNORECASE), "Large Language Model (LLM)", ("agent", "llm", "ai", "model", "language")),
+    (re.compile(r"\bembroidered\s+cognition\b", re.IGNORECASE), "Embodied Cognition", ("agent", "cognition", "robot", "ai")),
+    (re.compile(r"\bargument(?:er)?\s+and\s+situation(?:\s+agent)?\b", re.IGNORECASE), "Augmented and Situated Agents", ("agent", "cognition", "ai", "memory")),
+    (re.compile(r"\baigentic\s+ai\b", re.IGNORECASE), "Agentic AI", ()),
+    (re.compile(r"\baigent\b", re.IGNORECASE), "Agentic AI", ("llm", "agent", "autonomous")),
+    (re.compile(r"\blllm\b", re.IGNORECASE), "LLM", ()),
+    (re.compile(r"\bunity\s*,?\s*ml\b(?!-agents)", re.IGNORECASE), "Unity ML-Agents", ("agent", "robot", "environment", "ai")),
+    (re.compile(r"\bhugging\s*,?\s*hugging\s+face\s+tools?\b", re.IGNORECASE), "Hugging Face Tools", ("agent", "tool", "ai")),
+    (re.compile(r"\bprompt\s+retapil\b", re.IGNORECASE), "Prompt Interpretation", ("prompt", "agent", "workflow", "request")),
+    (re.compile(r"\bcalibrative\s+agents?\b", re.IGNORECASE), "Collaborative Agent", ("collaborative", "coordination", "cooperation", "communication", "shared", "agent")),
 )
+
+
+def is_incomplete_or_noisy_transcript(text: str, stt_confidence: float = 1.0) -> tuple[bool, str]:
+    """
+    Identifies fragmented, ellipsis-heavy, or ultra-low-confidence ASR segments
+    that should remain visible in the transcript for review without triggering board generation.
+    """
+    clean = (text or "").strip()
+    if not clean:
+        return True, "empty_transcript"
+    # Strip ellipsis/punctuation noise
+    alpha_words = re.findall(r"[A-Za-z0-9]{2,}", clean)
+    if clean.count("…") >= 2 or clean.count("...") >= 2 or len(alpha_words) < 4:
+        return True, "incomplete_fragment"
+    if 0.0 < stt_confidence < 0.30 and len(alpha_words) < 9:
+        return True, "low_stt_confidence"
+    return False, ""
 
 
 def apply_contextual_vocabulary_correction(
@@ -228,6 +273,65 @@ def apply_contextual_vocabulary_correction(
         corrected = " ".join(out_words)
 
     return corrected, (corrected != raw), applied
+
+
+def suggest_contextual_vocabulary_corrections(
+    text: str,
+    domain_terms: list[str] | None = None,
+    subject_hint: str = "",
+    stt_confidence: float = 0.0,
+    confirmed_corrections: dict[str, str] | None = None,
+) -> dict[str, object]:
+    """
+    Non-destructive vocabulary suggestion layer grounded in approved syllabus terms,
+    textbook vocabulary, and teacher-confirmed corrections from previous lectures.
+    Never silently replaces uncertain words when STT confidence is below 0.72.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return {
+            "suggested_text": "",
+            "has_suggestions": False,
+            "auto_applied": False,
+            "needs_confirmation": False,
+            "suggestions": [],
+        }
+
+    working = raw
+    suggestions: list[dict[str, str]] = []
+
+    # 1. Apply teacher-confirmed corrections from prior sessions if exact phrase appears
+    for wrong, right in (confirmed_corrections or {}).items():
+        if wrong and right and re.search(rf"\b{re.escape(wrong)}\b", working, re.IGNORECASE):
+            working = re.sub(rf"\b{re.escape(wrong)}\b", right, working, flags=re.IGNORECASE)
+            suggestions.append({"original": wrong, "suggested": right, "source": "teacher_history"})
+
+    # 2. Run syllabus/textbook-grounded phonetic + fuzzy matching
+    candidate, changed, notes = apply_contextual_vocabulary_correction(
+        working, domain_terms=domain_terms, subject_hint=subject_hint
+    )
+    if changed:
+        for note in notes:
+            parts = note.split(" -> ", 1)
+            suggestions.append(
+                {
+                    "original": parts[0] if len(parts) == 2 else note,
+                    "suggested": parts[1] if len(parts) == 2 else candidate,
+                    "source": "syllabus_textbook_context",
+                }
+            )
+
+    has_sug = candidate != raw
+    # Only auto-apply without asking when STT confidence is high (>= 0.72) or teacher-confirmed history matched
+    auto_apply = bool(has_sug and (stt_confidence >= 0.72 or any(s["source"] == "teacher_history" for s in suggestions)))
+    return {
+        "suggested_text": candidate,
+        "has_suggestions": has_sug,
+        "auto_applied": auto_apply,
+        "needs_confirmation": bool(has_sug and not auto_apply),
+        "confidence_tier": classify_stt_confidence(stt_confidence),
+        "suggestions": suggestions,
+    }
 
 
 stt_engine = FasterWhisperEngine()

@@ -28,11 +28,28 @@ export const DocumentsLibraryPage: React.FC = () => {
   const [chapter, setChapter] = useState('');
   const [examYear, setExamYear] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadStage, setUploadStage] = useState<string>('');
+  const [uploadPct, setUploadPct] = useState<number>(0);
+  const [uploadFileMeta, setUploadFileMeta] = useState<{ name: string; sizeKb: number } | null>(null);
+  const [uploadError, setUploadError] = useState<string>('');
+  const [lastFailedFile, setLastFailedFile] = useState<File | null>(null);
   const [deleteDoc, setDeleteDoc] = useState<UploadedDocumentItem | null>(null);
+  const [syllabusDrafts, setSyllabusDrafts] = useState<Array<Record<string, unknown>>>([]);
+  const [approvingDraftId, setApprovingDraftId] = useState<string | null>(null);
 
   // RAG Test Search
   const [ragQuery, setRagQuery] = useState('');
   const [ragResults, setRagResults] = useState<Array<Record<string, unknown>> | null>(null);
+
+  const loadDrafts = async (subjId: string) => {
+    if (!subjId) return;
+    try {
+      const drafts = await api.listSyllabusDrafts(subjId);
+      setSyllabusDrafts(drafts);
+    } catch {
+      setSyllabusDrafts([]);
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -40,9 +57,11 @@ export const DocumentsLibraryPage: React.FC = () => {
       const [dList, sList] = await Promise.all([api.listAllDocuments(), api.listSubjects()]);
       setDocs(dList);
       setSubjects(sList);
+      const targetSubj = uploadSubjectId || (sList[0]?.id ?? '');
       if (sList.length > 0 && !uploadSubjectId) {
         setUploadSubjectId(sList[0].id);
       }
+      if (targetSubj) await loadDrafts(targetSubj);
     } catch (err) {
       notify('error', 'Failed to load document library', err instanceof Error ? err.message : '');
     } finally {
@@ -54,12 +73,22 @@ export const DocumentsLibraryPage: React.FC = () => {
     load();
   }, []);
 
+  useEffect(() => {
+    if (uploadSubjectId) loadDrafts(uploadSubjectId);
+  }, [uploadSubjectId]);
+
   const handleUpload = async (file: File) => {
+    if (uploading) return;
     if (!uploadSubjectId) {
       notify('error', 'Select a Subject', 'Create or select a subject before uploading PDFs.');
       return;
     }
     setUploading(true);
+    setUploadError('');
+    setLastFailedFile(null);
+    setUploadFileMeta({ name: file.name, sizeKb: Math.max(1, Math.round(file.size / 1024)) });
+    setUploadStage('File selected · Uploading...');
+    setUploadPct(0);
     try {
       const fd = new FormData();
       fd.append('file', file);
@@ -67,12 +96,33 @@ export const DocumentsLibraryPage: React.FC = () => {
       fd.append('chapter', chapter);
       fd.append('exam_year', examYear);
       fd.append('title', file.name.replace(/\.pdf$/i, ''));
-      const res = await api.uploadSubjectDocument(uploadSubjectId, fd);
-      notify('success', 'Indexed PDF', `${res.title} (${res.page_count} pages, ${res.chunk_count} chunks)`);
+      const res = await api.uploadSubjectDocumentWithProgress(uploadSubjectId, fd, (pct) => {
+        setUploadPct(pct);
+        if (pct < 95) {
+          setUploadStage(`Uploading PDF (${pct}%)`);
+        } else if (pct < 100) {
+          setUploadStage('File uploaded · Extracting PDF content & identifying units...');
+        }
+      });
+      if (res.duplicate_detected) {
+        setUploadStage('Already indexed (duplicate skipped)');
+        notify('info', 'Duplicate Document Detected', `${res.title} is already indexed for this subject.`);
+      } else {
+        setUploadStage(
+          res.syllabus_draft_id
+            ? 'Awaiting teacher review · Confirm extracted unit & topics below'
+            : 'Indexed and ready',
+        );
+        notify('success', 'Indexed PDF', `${res.title} (${res.page_count} pages, ${res.chunk_count} chunks)`);
+      }
       setChapter('');
       await load();
     } catch (err) {
-      notify('error', 'Upload Failed', err instanceof Error ? err.message : '');
+      const msg = err instanceof Error ? err.message : 'Upload failed';
+      setUploadError(msg);
+      setLastFailedFile(file);
+      setUploadStage('Upload / extraction failed');
+      notify('error', 'Upload Failed', msg);
     } finally {
       setUploading(false);
     }
@@ -173,12 +223,208 @@ export const DocumentsLibraryPage: React.FC = () => {
         </div>
 
         <UploadZone
-          label={uploading ? 'Processing & indexing PDF...' : 'Drag and drop a PDF file here, or click to select'}
-          hint="Maximum 100 MB · Verified page-number citations preserved"
+          label={uploading ? uploadStage || 'Processing & indexing PDF...' : 'Drag and drop a PDF file here, or click to select'}
+          hint="Supported: PDF (up to 100 MB) · Preserves exact page numbers & unit structure"
           disabled={uploading || subjects.length === 0}
           onFileSelected={handleUpload}
         />
+        {(uploadFileMeta || uploadError) && (
+          <div className="rounded-xl border border-brand-teaRose/60 bg-brand-blush/25 p-3 space-y-2 text-xs">
+            {uploadFileMeta && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-ink-primary">
+                  {uploadFileMeta.name} ({uploadFileMeta.sizeKb} KB)
+                </span>
+                <span className="text-brand-roseGold font-medium">{uploadStage}</span>
+              </div>
+            )}
+            {uploading && (
+              <div className="h-2 w-full overflow-hidden rounded-full bg-brand-teaRose/40">
+                <div
+                  className="h-full bg-brand-roseGold transition-all duration-200"
+                  style={{ width: `${uploadPct}%` }}
+                />
+              </div>
+            )}
+            {uploadError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-red-700">
+                <span>{uploadError}</span>
+                {lastFailedFile && (
+                  <button
+                    type="button"
+                    onClick={() => handleUpload(lastFailedFile)}
+                    className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white"
+                  >
+                    Retry Upload
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Extracted Syllabus & Textbook Hierarchy Review */}
+      {syllabusDrafts.filter((d) => d.status === 'pending_review').length > 0 && (
+        <section className="rounded-2xl border border-brand-roseGold/60 bg-white p-5 shadow-card space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-base font-bold text-ink-primary">
+                Extracted Syllabus Structure (Review &amp; Approve)
+              </h3>
+              <p className="text-xs text-ink-muted">
+                Verify extracted units, topics, subtopics, and textbook page references before activating the concept graph.
+              </p>
+            </div>
+          </div>
+          {syllabusDrafts
+            .filter((d) => d.status === 'pending_review')
+            .map((draft) => {
+              const draftId = String(draft.id);
+              const units = (draft.hierarchy as Array<Record<string, unknown>>) || [];
+              const diff = (draft.diff_summary as Record<string, unknown>) || {};
+              const addedTopics = (diff.added_topics as string[]) || [];
+              return (
+                <div key={draftId} className="rounded-xl border border-brand-teaRose/70 bg-brand-blush/20 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <StatusBadge
+                        variant={draft.source_scope === 'official_syllabus' ? 'success' : 'warning'}
+                        status={
+                          draft.source_scope === 'official_syllabus'
+                            ? 'Official Syllabus'
+                            : 'Textbook-Derived (Needs Review)'
+                        }
+                      />
+                      <span className="text-xs text-ink-secondary">{units.length} units extracted</span>
+                      {addedTopics.length > 0 && (
+                        <span className="text-xs text-brand-roseGold">+{addedTopics.length} new topics vs approved</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.reprocessDocument(String(draft.document_id));
+                          await loadDrafts(uploadSubjectId);
+                          notify('info', 'Reprocessed Document', 'Extracted structure refreshed.');
+                        }}
+                        className="rounded-lg border border-brand-teaRose bg-white px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-brand-blush"
+                      >
+                        Reprocess Document
+                      </button>
+                      <PrimaryButton
+                        accent="red"
+                        disabled={approvingDraftId === draftId}
+                        onClick={async () => {
+                          setApprovingDraftId(draftId);
+                          try {
+                            await api.approveSyllabusDraft(draftId, { hierarchy: units });
+                            notify('success', 'Syllabus Approved', 'Units, topics, subtopics, and concept graph created.');
+                            await load();
+                          } finally {
+                            setApprovingDraftId(null);
+                          }
+                        }}
+                      >
+                        {approvingDraftId === draftId ? 'Approving...' : 'Approve Syllabus'}
+                      </PrimaryButton>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    {units.map((u, uIdx) => {
+                      const topics = (u.topics as Array<Record<string, unknown>>) || [];
+                      return (
+                        <div key={uIdx} className="rounded-lg bg-white border border-brand-teaRose/50 p-3 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-ink-primary">
+                              Unit {String(u.unit_number || uIdx + 1)}: {String(u.title || '')}
+                              {u.page_start ? ` (p.${String(u.page_start)})` : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const title = window.prompt('Add topic title:');
+                                if (!title?.trim()) return;
+                                const next = units.map((item, idx) =>
+                                  idx === uIdx
+                                    ? {
+                                        ...item,
+                                        topics: [...topics, { title: title.trim(), page_number: null, subtopics: [], concepts: [title.trim()] }],
+                                      }
+                                    : item,
+                                );
+                                await api.updateSyllabusDraft(draftId, { hierarchy: next });
+                                await loadDrafts(uploadSubjectId);
+                              }}
+                              className="text-[11px] font-semibold text-brand-roseGold hover:underline"
+                            >
+                              + Add Topic
+                            </button>
+                          </div>
+                          <ul className="space-y-1 pl-2">
+                            {topics.map((t, tIdx) => {
+                              const subs = (t.subtopics as Array<Record<string, unknown>>) || [];
+                              return (
+                                <li key={tIdx} className="text-xs text-ink-secondary">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span>
+                                      • <strong className="text-ink-primary">{String(t.title)}</strong>
+                                      {t.page_number ? ` (p.${String(t.page_number)})` : ''}
+                                      {subs.length > 0 ? ` — ${subs.map((s) => String(s.title)).join(', ')}` : ''}
+                                    </span>
+                                    <span className="flex items-center gap-2 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const renamed = window.prompt('Rename topic:', String(t.title || ''));
+                                          if (!renamed?.trim()) return;
+                                          const next = units.map((item, idx) =>
+                                            idx === uIdx
+                                              ? {
+                                                  ...item,
+                                                  topics: topics.map((tp, j) => (j === tIdx ? { ...tp, title: renamed.trim() } : tp)),
+                                                }
+                                              : item,
+                                          );
+                                          await api.updateSyllabusDraft(draftId, { hierarchy: next });
+                                          await loadDrafts(uploadSubjectId);
+                                        }}
+                                        className="text-[11px] text-ink-muted hover:text-brand-roseGold"
+                                      >
+                                        Rename
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const next = units.map((item, idx) =>
+                                            idx === uIdx
+                                              ? { ...item, topics: topics.filter((_, j) => j !== tIdx) }
+                                              : item,
+                                          );
+                                          await api.updateSyllabusDraft(draftId, { hierarchy: next });
+                                          await loadDrafts(uploadSubjectId);
+                                        }}
+                                        className="text-[11px] text-red-600 hover:underline"
+                                      >
+                                        Delete
+                                      </button>
+                                    </span>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+        </section>
+      )}
 
       {/* Hybrid RAG Retrieval Test Bar */}
       {subjects.length > 0 && (

@@ -80,6 +80,37 @@ export const api = {
       method: 'POST',
       body: formData,
     }),
+  uploadSubjectDocumentWithProgress: (
+    subjectId: string,
+    formData: FormData,
+    onUploadProgress: (pct: number) => void,
+  ) =>
+    new Promise<UploadedDocumentItem & { duplicate_detected?: boolean; syllabus_draft_id?: string | null }>(
+      (resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${getApiBaseUrl()}/api/subjects/${subjectId}/documents`);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.min(95, Math.round((ev.loaded / ev.total) * 95));
+            onUploadProgress(pct);
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            onUploadProgress(100);
+            try {
+              resolve(JSON.parse(xhr.responseText));
+            } catch {
+              reject(new Error('Invalid server response'));
+            }
+          } else {
+            reject(new Error(xhr.responseText || `Upload failed (${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error while uploading PDF.'));
+        xhr.send(formData);
+      },
+    ),
   listAllDocuments: () => request<UploadedDocumentItem[]>('/api/subjects/documents/all'),
   deleteSubjectDocument: (docId: string) =>
     request<{ deleted: boolean }>(`/api/subjects/documents/${docId}`, { method: 'DELETE' }),
@@ -466,6 +497,61 @@ export const api = {
     },
   ) =>
     request<WirelessMicPairingState>(`/api/wireless-mic/pairings/${pairingId}/telemetry`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Classes, Sections, Timetables, Reminders & Syllabus Draft Review
+  listClasses: () => request<Array<Record<string, unknown>>>('/api/classes'),
+  createClass: (body: { name: string; academic_year?: string; institution_name?: string; department?: string }) =>
+    request<Record<string, unknown>>('/api/classes', { method: 'POST', body: JSON.stringify(body) }),
+  createSection: (classId: string, body: { name: string; teacher_name?: string }) =>
+    request<Record<string, unknown>>(`/api/classes/${classId}/sections`, { method: 'POST', body: JSON.stringify(body) }),
+  assignSubjectToSection: (sectionId: string, body: { subject_id: string; teacher_name?: string }) =>
+    request<Record<string, unknown>>(`/api/classes/sections/${sectionId}/assign-subject`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getSectionProgress: (sectionId: string, subjectId: string) =>
+    request<Record<string, unknown>>(`/api/classes/sections/${sectionId}/progress?subject_id=${encodeURIComponent(subjectId)}`),
+  getSectionNextConcept: (sectionId: string, subjectId: string) =>
+    request<Record<string, unknown>>(`/api/classes/sections/${sectionId}/next-concept?subject_id=${encodeURIComponent(subjectId)}`),
+  listTimetable: () => request<Array<Record<string, unknown>>>('/api/classes/timetable'),
+  createTimetableSlot: (body: {
+    class_id: string;
+    section_id: string;
+    subject_id: string;
+    day_of_week: number;
+    start_time: string;
+    end_time?: string;
+    reminder_minutes_before?: number;
+  }) => request<Record<string, unknown>>('/api/classes/timetable', { method: 'POST', body: JSON.stringify(body) }),
+  deleteTimetableSlot: (slotId: string) =>
+    request<{ deleted: boolean }>(`/api/classes/timetable/${slotId}`, { method: 'DELETE' }),
+  getUpcomingReminders: () =>
+    request<{
+      has_timetable: boolean;
+      reminders: Array<Record<string, unknown>>;
+      todays_classes: Array<Record<string, unknown>>;
+    }>('/api/classes/reminders/upcoming'),
+  listSyllabusDrafts: (subjectId: string) =>
+    request<Array<Record<string, unknown>>>(`/api/subjects/${subjectId}/syllabus-drafts`),
+  updateSyllabusDraft: (draftId: string, body: { hierarchy: unknown[]; source_scope?: string }) =>
+    request<Record<string, unknown>>(`/api/subjects/syllabus-drafts/${draftId}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  approveSyllabusDraft: (draftId: string, body?: { hierarchy?: unknown[]; reviewed_by?: string }) =>
+    request<Record<string, unknown>>(`/api/subjects/syllabus-drafts/${draftId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  reprocessDocument: (docId: string) =>
+    request<Record<string, unknown>>(`/api/subjects/documents/${docId}/reprocess`, { method: 'POST' }),
+  listUnclassifiedSuggestions: (sessionId: string) =>
+    request<Array<Record<string, unknown>>>(`/api/classes/lectures/${sessionId}/unclassified`),
+  resolveUnclassifiedSuggestion: (suggestionId: string, body: { action: 'approve' | 'map' | 'reject'; title?: string; concept_id?: string }) =>
+    request<Record<string, unknown>>(`/api/classes/unclassified/${suggestionId}/resolve`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),

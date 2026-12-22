@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   BookOpen,
   Check,
+  CheckCircle2,
   Cpu,
   GraduationCap,
   Laptop,
+  Loader2,
   Mic,
   Monitor,
   Play,
@@ -178,6 +180,19 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
   const textbooks = selectedSubject?.documents.filter((d) => d.doc_type !== 'syllabus') || [];
   const syllabi = selectedSubject?.documents.filter((d) => d.doc_type === 'syllabus') || [];
   const activeProviderCfg = providers.find((p) => p.provider === form.ai_provider);
+
+  const [refUploading, setRefUploading] = useState(false);
+  const [refUploadPct, setRefUploadPct] = useState(0);
+  const [refUploadStage, setRefUploadStage] = useState('');
+  const [refUploadFile, setRefUploadFile] = useState<{ name: string; sizeKb: number } | null>(null);
+  const [refUploadConfirmed, setRefUploadConfirmed] = useState<{
+    id: string;
+    title: string;
+    page_count: number;
+    chunk_count: number;
+    duplicate_detected?: boolean;
+  } | null>(null);
+  const [refUploadError, setRefUploadError] = useState('');
 
   const handleTestMic = async () => {
     setTestingMic(true);
@@ -535,19 +550,107 @@ export const NewLecturePage: React.FC<NewLecturePageProps> = ({
             </div>
 
             {selectedSubject && (
-              <UploadZone
-                label="Upload Additional Reference PDF for this Subject"
-                hint="Indexed immediately into Hybrid RAG with verified page references"
-                onFileSelected={async (file) => {
-                  const fd = new FormData();
-                  fd.append('file', file);
-                  fd.append('doc_type', 'textbook');
-                  fd.append('chapter', form.chapter);
-                  const res = await api.uploadSubjectDocument(selectedSubject.id, fd);
-                  notify('success', 'Uploaded & Indexed', `${res.title} (${res.page_count} pages)`);
-                  await loadAll();
-                }}
-              />
+              <div className="space-y-3">
+                <UploadZone
+                  label={
+                    refUploading
+                      ? refUploadStage || 'Uploading & indexing PDF...'
+                      : 'Upload Additional Reference PDF for this Subject'
+                  }
+                  hint="Indexed immediately into Hybrid RAG with verified page references"
+                  disabled={refUploading}
+                  onFileSelected={async (file) => {
+                    if (refUploading) return;
+                    setRefUploading(true);
+                    setRefUploadError('');
+                    setRefUploadConfirmed(null);
+                    setRefUploadFile({ name: file.name, sizeKb: Math.max(1, Math.round(file.size / 1024)) });
+                    setRefUploadPct(0);
+                    setRefUploadStage('Uploading PDF (0%)...');
+                    try {
+                      const fd = new FormData();
+                      fd.append('file', file);
+                      fd.append('doc_type', 'textbook');
+                      fd.append('chapter', form.chapter);
+                      const res = await api.uploadSubjectDocumentWithProgress(
+                        selectedSubject.id,
+                        fd,
+                        (pct) => {
+                          setRefUploadPct(pct);
+                          if (pct < 95) {
+                            setRefUploadStage(`Uploading PDF (${pct}%)...`);
+                          } else if (pct < 100) {
+                            setRefUploadStage('File uploaded · Extracting & indexing into Hybrid RAG...');
+                          }
+                        },
+                      );
+                      setRefUploadConfirmed({
+                        id: res.id,
+                        title: res.title,
+                        page_count: res.page_count,
+                        chunk_count: res.chunk_count,
+                        duplicate_detected: res.duplicate_detected,
+                      });
+                      setForm((prev) => ({ ...prev, selected_textbook_id: res.id }));
+                      notify(
+                        res.duplicate_detected ? 'info' : 'success',
+                        res.duplicate_detected ? 'Already Indexed' : 'Uploaded & Indexed',
+                        `${res.title} (${res.page_count} pages, ${res.chunk_count} chunks)`,
+                      );
+                      await loadAll();
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message : 'PDF upload failed.';
+                      setRefUploadError(msg);
+                      notify('error', 'Upload Failed', msg);
+                    } finally {
+                      setRefUploading(false);
+                    }
+                  }}
+                />
+
+                {refUploading && refUploadFile && (
+                  <div className="rounded-xl border border-brand-roseGold/50 bg-brand-blush/35 p-3.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 font-semibold text-ink-primary">
+                        <Loader2 className="h-4 w-4 animate-spin text-brand-roseGold" />
+                        {refUploadFile.name} ({refUploadFile.sizeKb} KB)
+                      </span>
+                      <span className="font-medium text-brand-roseGold">{refUploadStage}</span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-brand-teaRose/40">
+                      <div
+                        className="h-full bg-brand-roseGold transition-all duration-200"
+                        style={{ width: `${refUploadPct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {!refUploading && refUploadConfirmed && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-xs">
+                    <div className="flex items-center gap-2.5">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      <div>
+                        <div className="font-semibold text-emerald-900">
+                          {refUploadConfirmed.duplicate_detected
+                            ? 'Already Indexed & Selected as Primary Textbook'
+                            : 'Upload Confirmed & Indexed into Hybrid RAG'}
+                        </div>
+                        <div className="text-emerald-800 mt-0.5">
+                          {refUploadConfirmed.title} · {refUploadConfirmed.page_count} pages · {refUploadConfirmed.chunk_count} searchable chunks
+                        </div>
+                      </div>
+                    </div>
+                    <StatusBadge variant="success" status="Ready" />
+                  </div>
+                )}
+
+                {!refUploading && refUploadError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                    Upload failed: {refUploadError}
+                  </div>
+                )}
+              </div>
             )}
 
             <label className="flex items-center gap-2.5 rounded-xl border border-brand-teaRose/60 bg-brand-blush/40 p-3.5 text-sm">

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 TEACHING_INTENTS = (
+    "syllabus_introduction",
     "topic_introduction",
     "definition",
     "explanation",
@@ -20,6 +21,7 @@ TEACHING_INTENTS = (
 )
 
 INTENT_TO_CONTENT_TYPE: dict[str, str] = {
+    "syllabus_introduction": "classification",
     "topic_introduction": "explanation",
     "definition": "definition",
     "explanation": "explanation",
@@ -156,6 +158,38 @@ def detect_teaching_intent(
     used_history = bool(history_tail)
 
     scores: list[tuple[str, float, str]] = []
+
+    # Detect SYLLABUS_INTRODUCTION before topic_introduction/classification/process
+    # so reading a unit's syllabus topics aloud produces a single overview board
+    # without falsely marking every listed topic as covered.
+    has_syllabus_phrase = any(
+        p in lower
+        for p in (
+            "consists of syllabus",
+            "syllabus we are going to",
+            "syllabus for unit",
+            "syllabus of unit",
+            "the syllabus are",
+            "topics in this unit",
+            "syllabus topics",
+            "these are the syllabus",
+        )
+    )
+    has_unit_intro = bool(
+        re.search(r"\bunit\s+(?:[1-5]|i|ii|iii|iv|v)\b", lower)
+        and any(
+            m in lower
+            for m in ("today we are going to see", "today we will see", "consists of", "syllabus", "topics")
+        )
+    )
+    if has_syllabus_phrase or (has_unit_intro and (lower.count(",") >= 1 or "syllabus" in lower or "consist" in lower)):
+        return TeachingIntentResult(
+            intent="syllabus_introduction",
+            mapped_content_type="classification",
+            confidence=0.91,
+            rolling_context_used=used_history,
+            signals=["syllabus_introduction_detected"],
+        )
 
     def _check(intent_name: str, strong_phrases: tuple[str, ...], weak_phrases: tuple[str, ...] = ()) -> None:
         s_hits = sum(1 for p in strong_phrases if p in lower)

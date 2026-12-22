@@ -5,6 +5,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  FileQuestion,
   FileText,
   HelpCircle,
   History,
@@ -28,32 +29,27 @@ const PRIMARY_GROUPS: Array<{
   items: Array<{ id: PageId; label: string; icon: React.ComponentType<{ className?: string }> }>;
 }> = [
   {
-    section: '1. Classroom',
+    section: 'Teaching Workspace',
     items: [
-      { id: 'dashboard', label: 'Classroom Hub', icon: LayoutDashboard },
-      { id: 'new-lecture', label: 'New Lecture', icon: PlusCircle },
+      { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
+      { id: 'subjects', label: 'My Classes', icon: BookOpen },
+      { id: 'reports', label: 'Syllabus Progress', icon: BarChart3 },
+      { id: 'lecture-history', label: 'Lecture History', icon: History },
+      { id: 'question-bank', label: 'Question Bank', icon: FileQuestion },
+      { id: 'documents-library', label: 'Documents', icon: BookMarked },
+    ],
+  },
+  {
+    section: 'Classroom',
+    items: [
+      { id: 'new-lecture', label: 'Start Class', icon: PlusCircle },
       { id: 'live-classroom', label: 'Live Classroom', icon: Radio },
-    ],
-  },
-  {
-    section: '2. Teaching Materials',
-    items: [
-      { id: 'subjects', label: 'Subjects & Syllabus', icon: BookOpen },
-      { id: 'documents-library', label: 'Textbooks & PYQs', icon: BookMarked },
-    ],
-  },
-  {
-    section: '3. Lecture History',
-    items: [
-      { id: 'lecture-history', label: 'Past Lectures', icon: History },
-      { id: 'generated-documents', label: 'PDF Exports', icon: FileText },
-      { id: 'reports', label: 'Coverage Reports', icon: BarChart3 },
     ],
   },
 ];
 
 const UTILITY_ITEMS: Array<{ id: PageId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'settings', label: 'Settings & Preferences', icon: Settings },
+  { id: 'settings', label: 'Settings', icon: Settings },
   { id: 'help', label: 'Help & Support', icon: HelpCircle },
 ];
 

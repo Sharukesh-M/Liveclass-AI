@@ -49,8 +49,12 @@ _META_BOILERPLATE_PHRASES = (
     "lecture continuity",
     "no new academic concept",
     "no new concepts",
+    "no new content introduced",
     "no educational content",
     "no new information",
+    "difference between conversations",
+    "key technical terms & workflow",
+    "key technical terms and workflow",
     "casual greeting",
     "audio check",
     "classroom greeting",
@@ -254,9 +258,30 @@ def resolve_lecture_concept_action(
 
         # Never merge genuinely distinct visual diagrams/comparisons/formulas into a different concept unless semantically identical
         if (prev.content_type == "comparison" and validated.content_type != "comparison" and sem_sim < 0.75) or (
+            validated.content_type == "comparison" and prev.content_type != "comparison"
+        ) or (
             is_distinct_visual_type and prev.content_type != validated.content_type and cand_title_key != prev_title_key and sem_sim < 0.72
         ):
             score = min(score, 0.50)
+
+        # Merge sequential workflow/process/explanation continuations on the same active topic
+        if (
+            prev == existing_contents[-1]
+            and validated.content_type != "comparison"
+            and prev.content_type != "comparison"
+            and cand_topic_key
+            and prev_topic_key
+            and (
+                cand_topic_key == prev_topic_key
+                or (
+                    validated.content_type in ("process", "workflow")
+                    and prev.content_type in ("process", "workflow")
+                    and len(_content_tokens(validated.title) & _content_tokens(prev.title)) >= 1
+                )
+            )
+            and sem_sim >= 0.35
+        ):
+            score = max(score, 0.74)
 
         if score > best_score:
             best_score = score

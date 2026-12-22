@@ -622,7 +622,14 @@ def generate_visualizations_pdf(
                 story.append(PageBreak())
             img_path = bi.get("image_path")
             if img_path and Path(img_path).exists():
-                story.append(RLImage(str(img_path), width=page_w - 16 * mm, height=page_h - 22 * mm, kind="proportional"))
+                story.append(
+                    RLImage(
+                        str(img_path),
+                        width=max(100.0, float(doc.width) - 24.0),
+                        height=max(100.0, float(doc.height) - 24.0),
+                        kind="proportional",
+                    )
+                )
             else:
                 b_title = str(bi.get("title") or bi.get("topic") or f"Board {idx + 1}")
                 story.append(Paragraph(_esc(f"{subject_label.upper()}  ·  BOARD {idx + 1} OF {total_b}: {b_title}"), board_kicker))

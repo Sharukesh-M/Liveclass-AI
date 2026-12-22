@@ -11,6 +11,7 @@ import { HelpPage } from '@/pages/HelpPage';
 import { LectureHistoryPage } from '@/pages/LectureHistoryPage';
 import { LiveClassroomPage } from '@/pages/LiveClassroomPage';
 import { NewLecturePage } from '@/pages/NewLecturePage';
+import { QuestionBankPage } from '@/pages/QuestionBankPage';
 import { ReportsPage } from '@/pages/ReportsPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { SubjectsPage } from '@/pages/SubjectsPage';
@@ -179,9 +180,11 @@ const AppShell: React.FC = () => {
                     setActivePage('reports');
                   }}
                   onStartNewClick={() => setActivePage('new-lecture')}
+                  onNavigate={setActivePage}
                 />
               )}
               {activePage === 'subjects' && <SubjectsPage initialSubjectId={selectedSubjectId} />}
+              {activePage === 'question-bank' && <QuestionBankPage initialSubjectId={selectedSubjectId} />}
               {activePage === 'documents-library' && <DocumentsLibraryPage />}
               {activePage === 'lecture-history' && (
                 <LectureHistoryPage

@@ -88,6 +88,10 @@ def build_lecture_generation_prompt(
             "DO NOT PREMATURELY GENERATE THESE UPCOMING SYLLABUS CONCEPTS (teacher has NOT taught them yet): "
             + ", ".join(forbidden_upcoming_concepts[:16])
         )
+    if detected_intent == "comparison":
+        context_lines.append(
+            "COMPARISON RULE: Populate comparison_data with clear columns and rows comparing ONLY what the teacher contrasted. Do not overclaim (e.g., do not state all Agentic AI systems use LLMs)."
+        )
     if rolling_context:
         context_lines.append(f"Recent Rolling Lecture Flow: {rolling_context[:420]}")
 

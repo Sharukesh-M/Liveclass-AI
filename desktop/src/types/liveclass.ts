@@ -5,6 +5,7 @@ export type PageId =
   | 'subjects'
   | 'documents-library'
   | 'lecture-history'
+  | 'question-bank'
   | 'generated-documents'
   | 'reports'
   | 'settings'
@@ -380,12 +381,16 @@ export interface TranscriptSegmentItem {
   end_sec: number;
   original_text: string;
   corrected_text?: string;
+  suggested_text?: string;
+  needs_confirmation?: boolean;
   display_text: string;
   speaker_label: 'teacher' | 'other' | 'uncertain';
   speaker_confidence: number;
   stt_confidence?: number;
+  stt_confidence_tier?: 'high' | 'medium' | 'low';
   is_uncertain: boolean;
   is_corrected?: boolean;
+  generation_skipped_reason?: string;
   language?: string;
 }
 

@@ -352,28 +352,45 @@ export async function renderBoardToPng(
     if (!diagImg && plan.kind === 'process_horizontal' && (plan.processStages?.length || 0) > 0) {
       const stages = (plan.processStages || []).slice(0, 5);
       const stepW = Math.floor(textColW / stages.length);
-      stages.forEach((st, idx) => {
+      const bw = Math.max(120, stepW - 36);
+      ctx.font = '700 16px Inter, system-ui, sans-serif';
+      const stageLayouts = stages.map((st, idx) => {
+        const titleLines = wrapTextLines(ctx, `${idx + 1}. ${st.title}`, bw - 18).slice(0, 3);
+        ctx.font = '400 14px Inter, system-ui, sans-serif';
+        const detailLines = st.detail ? wrapTextLines(ctx, st.detail, bw).slice(0, 3) : [];
+        ctx.font = '700 16px Inter, system-ui, sans-serif';
+        return { st, titleLines, detailLines };
+      });
+      const maxTitleLines = Math.max(1, ...stageLayouts.map((s) => s.titleLines.length));
+      const maxDetailLines = Math.max(0, ...stageLayouts.map((s) => s.detailLines.length));
+      const boxH = Math.max(58, 20 + maxTitleLines * 20);
+
+      stageLayouts.forEach(({ titleLines, detailLines }, idx) => {
         const sx = tx + idx * stepW;
-        const bw = Math.max(120, stepW - 36);
-        drawRoundedRect(ctx, sx, cy + 12, bw, 58, 10, '#182420', idx === 0 ? '#FDE68A' : '#F4F7F2');
-        ctx.font = '700 18px Inter, system-ui, sans-serif';
+        drawRoundedRect(ctx, sx, cy + 12, bw, boxH, 10, '#182420', idx === 0 ? '#FDE68A' : '#F4F7F2');
+        ctx.font = '700 16px Inter, system-ui, sans-serif';
         ctx.fillStyle = idx === 0 ? '#FDE68A' : '#F4F7F2';
-        ctx.fillText(`${idx + 1}. ${st.title.slice(0, 18)}`, sx + 12, cy + 47);
-        if (st.detail) {
-          ctx.font = '400 15px Inter, system-ui, sans-serif';
+        titleLines.forEach((line, lIdx) => {
+          ctx.fillText(line, sx + 10, cy + 36 + lIdx * 20);
+        });
+        if (detailLines.length > 0) {
+          ctx.font = '400 14px Inter, system-ui, sans-serif';
           ctx.fillStyle = '#93C5FD';
-          ctx.fillText(st.detail.slice(0, 28), sx + 6, cy + 94);
+          detailLines.forEach((line, dIdx) => {
+            ctx.fillText(line, sx + 4, cy + boxH + 34 + dIdx * 18);
+          });
         }
         if (idx < stages.length - 1) {
+          const arrowY = cy + 12 + boxH / 2;
           ctx.strokeStyle = '#F6A6BC';
           ctx.lineWidth = 2.5;
           ctx.beginPath();
-          ctx.moveTo(sx + bw + 4, cy + 41);
-          ctx.lineTo(sx + stepW - 6, cy + 41);
+          ctx.moveTo(sx + bw + 4, arrowY);
+          ctx.lineTo(sx + stepW - 6, arrowY);
           ctx.stroke();
         }
       });
-      cy += 134;
+      cy += boxH + 38 + maxDetailLines * 18;
     } else if (!diagImg && plan.kind === 'process_vertical_stack' && (plan.structuralLayers?.length || 0) > 0) {
       const layers = (plan.structuralLayers || []).slice(0, 7);
       layers.forEach((raw, idx) => {

@@ -76,10 +76,19 @@ def detect_pedagogical_intent(text: str, rolling_history: list[str] | None = Non
     return detect_teaching_intent(text, rolling_history=rolling_history).mapped_content_type
 
 
-def should_trigger_generation(session_id: str, new_text: str) -> tuple[bool, str]:
+_TRAILING_INCOMPLETE_WORDS = {
+    "to", "and", "or", "with", "alongside", "for", "of", "in", "on", "the", "a", "an", "like", "that", "which",
+}
+
+
+def should_trigger_generation(
+    session_id: str,
+    new_text: str,
+    stt_confidence: float = 1.0,
+) -> tuple[bool, str]:
     """
-    Accumulates verified teacher transcript in short-term memory and avoids
-    generating redundant content for every tiny sentence fragment.
+    Accumulates verified teacher transcript in rolling context memory and avoids
+    generating redundant or premature boards for partial mid-clause fragments.
     """
     buf_key = f"session:{session_id}:pending_transcript"
     pending: list[str] = session_cache.get_json(buf_key, default=[])
@@ -89,11 +98,27 @@ def should_trigger_generation(session_id: str, new_text: str) -> tuple[bool, str
         session_cache.set_json(buf_key, pending, ttl_sec=7200)
 
     joined = " ".join(pending).strip()
-    word_count = len(joined.split())
+    words = joined.split()
+    word_count = len(words)
+    if word_count == 0:
+        return False, ""
+
+    last_word_alpha = re.sub(r"[^a-z]", "", words[-1].lower())
+    ends_with_ellipsis_or_dash = joined.endswith(("...", "…", "-", "—"))
+    ends_with_sentence_punct = joined.endswith((".", "?", "!")) and not ends_with_ellipsis_or_dash
+    mid_clause = ends_with_ellipsis_or_dash or (last_word_alpha in _TRAILING_INCOMPLETE_WORDS)
+
     intent = detect_pedagogical_intent(joined)
     has_strong_cue = intent in ("definition", "formula", "comparison", "process", "architecture", "summary")
 
-    if word_count >= 14 or (word_count >= 8 and has_strong_cue):
+    # Never wait indefinitely: cap rolling buffer at 24 words; otherwise require sentence completion
+    if word_count >= 24:
+        session_cache.set_json(buf_key, [], ttl_sec=7200)
+        return True, joined
+    if not mid_clause and ends_with_sentence_punct and (word_count >= 12 or (word_count >= 8 and has_strong_cue)):
+        session_cache.set_json(buf_key, [], ttl_sec=7200)
+        return True, joined
+    if not mid_clause and word_count >= 16 and stt_confidence >= 0.45:
         session_cache.set_json(buf_key, [], ttl_sec=7200)
         return True, joined
     return False, joined
@@ -243,6 +268,136 @@ def _estimate_syllabus_coverage(db: Session, session: LectureSession, generated_
     db.commit()
 
 
+def _extract_unit_label(transcript_window: str, unit: Unit | None) -> str:
+    if unit and unit.title:
+        return unit.title.strip()
+    m = re.search(r"\bunit\s+([1-5]|i|ii|iii|iv|v)\b", transcript_window or "", re.IGNORECASE)
+    if m:
+        return f"Unit {m.group(1).upper()}"
+    return "Unit Syllabus"
+
+
+def _extract_syllabus_items(transcript_window: str, unit_nodes: list[ConceptNode]) -> list[str]:
+    items: list[str] = []
+    if unit_nodes:
+        for cn in unit_nodes[:12]:
+            if cn.title and cn.title not in items:
+                items.append(cn.title.strip())
+    # Also capture explicit comma-separated items from transcript if few/no unit nodes exist
+    if not items:
+        cleaned = re.sub(
+            r"^.*?\b(?:syllabus(?:\s+are|\s+is|\s+topics)?|consists\s+of(?:\s+syllabus)?)\b[:\s]*",
+            "",
+            transcript_window or "",
+            flags=re.IGNORECASE,
+        )
+        for part in re.split(r"[,;\n]+|\band\b", cleaned):
+            cand = part.strip(" .:-")
+            if 3 <= len(cand) <= 80 and len(cand.split()) <= 8:
+                items.append(cand[:1].upper() + cand[1:])
+    return list(dict.fromkeys(items))[:12]
+
+
+async def _handle_syllabus_introduction(
+    db: Session,
+    session: LectureSession,
+    transcript_window: str,
+    timestamp_sec: float,
+    intent_res: Any,
+    keywords: list[str],
+) -> dict[str, Any]:
+    """Creates or updates a single Syllabus Overview board without advancing ConceptNode coverage."""
+    unit = db.query(Unit).filter(Unit.id == session.unit_id).first() if session.unit_id else None
+    unit_label = _extract_unit_label(transcript_window, unit)
+    unit_nodes: list[ConceptNode] = []
+    if session.subject_id:
+        q = db.query(ConceptNode).filter(ConceptNode.subject_id == session.subject_id)
+        if session.unit_id:
+            q = q.filter(ConceptNode.unit_id == session.unit_id)
+        unit_nodes = q.order_by(ConceptNode.order_index.asc()).all()
+
+    topics = _extract_syllabus_items(transcript_window, unit_nodes)
+    await ws_manager.emit(
+        session.id,
+        "topic_detected",
+        {
+            "topic": f"{unit_label} — Syllabus Overview",
+            "intent": "classification",
+            "ptavo_intent": "syllabus_introduction",
+            "intent_confidence": intent_res.confidence,
+            "rolling_context_used": intent_res.rolling_context_used,
+            "keywords": keywords,
+        },
+    )
+
+    existing_syl = (
+        db.query(GeneratedContent)
+        .filter(
+            GeneratedContent.session_id == session.id,
+            GeneratedContent.is_deleted.is_(False),
+            GeneratedContent.title.ilike("%syllabus overview%"),
+        )
+        .order_by(GeneratedContent.order_index.asc())
+        .first()
+    )
+
+    if existing_syl is not None:
+        merged_bullets = list(dict.fromkeys(list(existing_syl.bullet_points or []) + topics))[:12]
+        existing_syl.bullet_points = merged_bullets
+        db.commit()
+        canonical = rebuild_canonical_document(db, session)
+        await ws_manager.emit(session.id, "canonical_document_updated", canonical)
+        return {
+            "ok": True,
+            "action": "SYLLABUS_OVERVIEW_UPDATED",
+            "content_id": existing_syl.id,
+            "canonical_document": canonical,
+        }
+
+    next_order = (
+        db.query(GeneratedContent)
+        .filter(GeneratedContent.session_id == session.id, GeneratedContent.is_deleted.is_(False))
+        .count()
+    )
+    content_approval = "pending_review" if session.require_teacher_approval else "approved"
+    row = GeneratedContent(
+        session_id=session.id,
+        order_index=next_order,
+        topic=unit_label,
+        subtopic="Syllabus Overview",
+        title=f"{unit_label} — Syllabus Overview",
+        content_type="classification",
+        priority=1,
+        explanation="Unit syllabus topics introduced by the teacher (all topics remain pending until explained in detail).",
+        definitions=[],
+        bullet_points=topics or ["Unit syllabus topics introduced"],
+        examples=[],
+        source_type="teacher_explanation",
+        confidence=0.92,
+        timestamp_sec=timestamp_sec,
+        layout_hint="list_overview",
+        concept_id=None,
+        approval_status=content_approval,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+
+    canonical = rebuild_canonical_document(db, session)
+    content_dict = next(
+        (s for s in canonical["sections"] if s.get("id") == row.id),
+        canonical["sections"][-1] if canonical["sections"] else {},
+    )
+    await ws_manager.emit(session.id, "content_generated", {"content": content_dict, "canonical_document": canonical})
+    await ws_manager.emit(session.id, "canonical_document_updated", canonical)
+    return {
+        "ok": True,
+        "action": "SYLLABUS_OVERVIEW_CREATED",
+        "content_id": row.id,
+        "canonical_document": canonical,
+    }
+
+
 async def process_transcript_window(
     db: Session,
     session: LectureSession,
@@ -320,6 +475,17 @@ async def process_transcript_window(
         logger.info("Filtered non-educational classroom speech (%s): %s", chatter_reason, transcript_window[:80])
         return {"ok": True, "skipped": True, "reason": chatter_reason}
 
+    # Handle SYLLABUS_INTRODUCTION deterministically: one overview board, no premature coverage
+    if intent_res.intent == "syllabus_introduction":
+        return await _handle_syllabus_introduction(
+            db=db,
+            session=session,
+            transcript_window=transcript_window,
+            timestamp_sec=timestamp_sec,
+            intent_res=intent_res,
+            keywords=keywords,
+        )
+
     # Check session memory for active topic continuity
     existing_topics = (
         db.query(LectureTopic)
@@ -356,6 +522,12 @@ async def process_transcript_window(
     )
     record_latency(db, "rag_retrieval", (time.perf_counter() - rag_t0) * 1000.0, session.id)
     rag_hits = rag_res.get("hits", [])
+    logger.info(
+        "RAG_RETRIEVED session=%s hits=%d pages=%s",
+        session.id,
+        len(rag_hits),
+        [(h.get("page_number"), round(float(h.get("final_score", 0.0)), 3)) for h in rag_hits],
+    )
     textbook_figures = retrieve_relevant_figures(
         db=db,
         subject_id=session.subject_id,
@@ -375,6 +547,13 @@ async def process_transcript_window(
         intent=intent_res.intent,
     )
     if alignment_res.get("matched"):
+        logger.info(
+            "CONCEPT_ALIGNED session=%s primary=%s title=%r alignments=%d",
+            session.id,
+            alignment_res.get("primary_concept_id"),
+            alignment_res.get("primary_concept_title"),
+            len(alignment_res.get("alignments", [])),
+        )
         await ws_manager.emit(session.id, "concept_aligned", alignment_res)
         if any(a.get("approval_status") == "pending_confirmation" for a in alignment_res.get("alignments", [])):
             await ws_manager.emit(
@@ -387,6 +566,26 @@ async def process_transcript_window(
             )
         if alignment_res.get("primary_concept_title"):
             current_topic = str(alignment_res["primary_concept_title"])
+    # Evidence gate: if subject has syllabus concepts, no syllabus/textbook match, and general fallback is disabled,
+    # avoid generating unrelated boards; wait for clearer explanation.
+    if (
+        session.subject_id
+        and not alignment_res.get("matched")
+        and not rag_hits
+        and not session.allow_general_llm_fallback
+        and db.query(ConceptNode).filter(ConceptNode.subject_id == session.subject_id).count() > 0
+    ):
+        logger.info(
+            "GENERATION_SKIPPED session=%s reason=insufficient_syllabus_and_textbook_evidence",
+            session.id,
+        )
+        await ws_manager.emit(
+            session.id,
+            "pipeline_status",
+            {"status": "listening_for_more", "message": "Listening for more explanation"},
+        )
+        return {"ok": True, "skipped": True, "reason": "insufficient_syllabus_and_textbook_evidence"}
+
     await ws_manager.emit(
         session.id,
         "rag_retrieval_complete",
@@ -570,6 +769,14 @@ async def process_transcript_window(
         transcript_segment_id=transcript_segment_id,
         timestamp_sec=timestamp_sec,
     )
+    logger.info(
+        "DEDUP_DECISION session=%s action=%s sim=%.3f title=%r content_type=%s",
+        session.id,
+        resolution.action,
+        resolution.similarity,
+        validated.title,
+        validated.content_type,
+    )
 
     if resolution.action == "UNRELATED":
         return {"ok": True, "skipped": True, "reason": "meta_or_unrelated_output"}
@@ -752,6 +959,13 @@ async def process_transcript_window(
             "canonical_document": canonical,
             "layout_frozen": session.layout_frozen,
         },
+    )
+    logger.info(
+        "PROJECTOR_UPDATED session=%s boards=%d active_content=%s incremental=%s",
+        session.id,
+        len(canonical.get("sections", [])),
+        content_row.id,
+        matching_existing is not None,
     )
 
     return {"ok": True, "content": content_dict, "canonical_document": canonical, "alignment": alignment_res}

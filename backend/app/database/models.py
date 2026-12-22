@@ -62,6 +62,8 @@ class Classroom(Base):
     academic_year: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
+    sections: Mapped[list["ClassSection"]] = relationship(back_populates="school_class", cascade="all, delete-orphan")
+
 
 class Subject(Base):
     __tablename__ = "subjects"
@@ -142,6 +144,7 @@ class UploadedDocument(Base):
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     indexing_status: Mapped[str] = mapped_column(String(32), default="pending")  # pending|processing|indexed|failed
     indexing_error: Mapped[str] = mapped_column(Text, default="")
+    content_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
@@ -156,6 +159,8 @@ class DocumentChunk(Base):
     document_id: Mapped[str] = mapped_column(ForeignKey("uploaded_documents.id", ondelete="CASCADE"), nullable=False, index=True)
     subject_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     unit_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    topic_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    subtopic_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     chapter: Mapped[str] = mapped_column(String(200), default="")
     heading: Mapped[str] = mapped_column(String(300), default="")
     page_number: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -192,6 +197,8 @@ class LectureSession(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     subject_id: Mapped[str | None] = mapped_column(ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True, index=True)
     unit_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    topic_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    subtopic_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     chapter: Mapped[str] = mapped_column(String(200), default="")
     institution_name: Mapped[str] = mapped_column(String(200), default="")
     department: Mapped[str] = mapped_column(String(160), default="")
@@ -205,6 +212,11 @@ class LectureSession(Base):
     actual_duration_sec: Mapped[int] = mapped_column(Integer, default=0)
     selected_textbook_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     selected_syllabus_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    class_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    section_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    syllabus_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    planned_concept_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    discussed_concept_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     audio_device_id: Mapped[str] = mapped_column(String(160), default="")
     audio_source_mode: Mapped[str] = mapped_column(String(32), default="laptop")  # laptop|external|wireless_phone
     wireless_pairing_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -468,6 +480,7 @@ class ConceptNode(Base):
     subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
     unit_id: Mapped[str | None] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), nullable=True, index=True)
     topic_id: Mapped[str | None] = mapped_column(ForeignKey("topics.id", ondelete="SET NULL"), nullable=True, index=True)
+    subtopic_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(260), nullable=False)
     subtopic: Mapped[str] = mapped_column(String(260), default="")
     description: Mapped[str] = mapped_column(Text, default="")
@@ -475,6 +488,8 @@ class ConceptNode(Base):
     source_document_id: Mapped[str | None] = mapped_column(ForeignKey("uploaded_documents.id", ondelete="SET NULL"), nullable=True)
     textbook_source: Mapped[str] = mapped_column(String(260), default="")
     textbook_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_approved: Mapped[bool] = mapped_column(Boolean, default=True)
+    source_scope: Mapped[str] = mapped_column(String(32), default="official_syllabus")  # official_syllabus|textbook_derived|teacher_added
     coverage_state: Mapped[str] = mapped_column(String(24), default="pending", index=True)  # pending|partial|covered
     teaching_state: Mapped[str] = mapped_column(String(32), default="PENDING", index=True)  # PENDING|INTRODUCED|IN_PROGRESS|PARTIALLY_COVERED|COMPLETED|NEEDS_REVIEW
     parent_concept_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
@@ -621,4 +636,110 @@ class TextbookFigure(Base):
     keywords: Mapped[list[str]] = mapped_column(JSON, default=list)
     width: Mapped[int] = mapped_column(Integer, default=0)
     height: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ClassSection(Base):
+    __tablename__ = "class_sections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    class_id: Mapped[str] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    teacher_name: Mapped[str] = mapped_column(String(160), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    school_class: Mapped["Classroom"] = relationship(back_populates="sections")
+    assignments: Mapped[list["SectionSubjectAssignment"]] = relationship(back_populates="section", cascade="all, delete-orphan")
+
+
+class SectionSubjectAssignment(Base):
+    __tablename__ = "section_subject_assignments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    section_id: Mapped[str] = mapped_column(ForeignKey("class_sections.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    syllabus_id: Mapped[str | None] = mapped_column(ForeignKey("syllabi.id", ondelete="SET NULL"), nullable=True)
+    teacher_name: Mapped[str] = mapped_column(String(160), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    section: Mapped["ClassSection"] = relationship(back_populates="assignments")
+
+    __table_args__ = (Index("ix_section_subject_unique", "section_id", "subject_id", unique=True),)
+
+
+class Subtopic(Base):
+    __tablename__ = "subtopics"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    topic_id: Mapped[str] = mapped_column(ForeignKey("topics.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    order_index: Mapped[int] = mapped_column(Integer, default=0)
+    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ExtractedSyllabusDraft(Base):
+    __tablename__ = "extracted_syllabus_drafts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("uploaded_documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_scope: Mapped[str] = mapped_column(String(32), default="textbook_derived")  # official_syllabus|textbook_derived
+    status: Mapped[str] = mapped_column(String(32), default="pending_review", index=True)  # pending_review|approved|superseded
+    hierarchy_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    diff_summary_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    reviewed_by: Mapped[str] = mapped_column(String(160), default="")
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class SectionConceptProgress(Base):
+    __tablename__ = "section_concept_progress"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    section_id: Mapped[str] = mapped_column(ForeignKey("class_sections.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    concept_id: Mapped[str] = mapped_column(ForeignKey("concept_nodes.id", ondelete="CASCADE"), nullable=False, index=True)
+    coverage_state: Mapped[str] = mapped_column(String(24), default="pending", index=True)  # pending|partial|covered
+    teaching_state: Mapped[str] = mapped_column(String(32), default="PENDING")
+    confidence_score: Mapped[float] = mapped_column(Float, default=0.0)
+    evidence_count: Mapped[int] = mapped_column(Integer, default=0)
+    evidence_timestamps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    is_teacher_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_session_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    last_discussed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (Index("ix_section_concept_unique", "section_id", "concept_id", unique=True),)
+
+
+class TimetableSlot(Base):
+    __tablename__ = "timetable_slots"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    class_id: Mapped[str] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), nullable=False, index=True)
+    section_id: Mapped[str] = mapped_column(ForeignKey("class_sections.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    teacher_name: Mapped[str] = mapped_column(String(160), default="")
+    day_of_week: Mapped[int] = mapped_column(Integer, default=0)  # 0=Mon..6=Sun
+    start_time: Mapped[str] = mapped_column(String(16), nullable=False)  # HH:MM
+    end_time: Mapped[str] = mapped_column(String(16), default="")
+    reminder_minutes_before: Mapped[int] = mapped_column(Integer, default=15)
+    reminders_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class UnclassifiedConceptSuggestion(Base):
+    __tablename__ = "unclassified_concept_suggestions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    session_id: Mapped[str] = mapped_column(ForeignKey("lecture_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject_id: Mapped[str] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    transcript_excerpt: Mapped[str] = mapped_column(Text, default="")
+    timestamp_sec: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(24), default="pending")  # pending|approved|mapped|rejected
+    mapped_concept_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

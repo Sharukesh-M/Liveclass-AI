@@ -22,6 +22,7 @@ const PAGE_TITLES: Record<PageId, string> = {
   subjects: 'Subjects & Units',
   'documents-library': 'Syllabus & Textbooks',
   'lecture-history': 'Lecture History',
+  'question-bank': 'Question Bank',
   'generated-documents': 'Generated Documents',
   reports: 'Institutional Reports',
   settings: 'Settings',

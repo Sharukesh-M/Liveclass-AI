@@ -15,7 +15,9 @@ from app.database.models import (
     ConceptRelationship,
     LectureConceptMapping,
     LectureSession,
+    SectionConceptProgress,
     Topic,
+    UnclassifiedConceptSuggestion,
 )
 from app.ptavo.intent import INTENT_TO_CONTENT_TYPE
 from app.ptavo.state_engine import compute_next_teaching_state, map_coverage_to_teaching, map_teaching_to_coverage
@@ -112,6 +114,112 @@ def _sync_topic_coverage(db: Session, concept: ConceptNode) -> None:
     topic.is_estimated_coverage = not concept.is_teacher_confirmed
 
 
+def _propagate_parent_progress(db: Session, child_node: ConceptNode, session_id: str) -> None:
+    """
+    Propagates subtopic completion upward to its parent topic node.
+    Parent becomes 'covered' ONLY when ALL its approved children are 'covered'.
+    """
+    if not child_node.parent_concept_id:
+        return
+    parent = db.query(ConceptNode).filter(ConceptNode.id == child_node.parent_concept_id).first()
+    if not parent:
+        return
+    siblings = (
+        db.query(ConceptNode)
+        .filter(ConceptNode.parent_concept_id == parent.id, ConceptNode.is_approved.is_(True))
+        .all()
+    )
+    if not siblings:
+        return
+    states = [s.coverage_state or "pending" for s in siblings]
+    prev_parent = parent.coverage_state or "pending"
+    if all(st == "covered" for st in states):
+        new_parent = "covered"
+        new_teach = "COMPLETED"
+    elif any(st in ("partial", "covered") for st in states):
+        new_parent = "partial"
+        new_teach = "PARTIALLY_COVERED"
+    else:
+        return
+
+    if new_parent != prev_parent and not (prev_parent == "covered" and new_parent == "partial"):
+        parent.coverage_state = new_parent
+        parent.teaching_state = new_teach
+        db.add(
+            ConceptCoverageHistory(
+                concept_id=parent.id,
+                session_id=session_id,
+                previous_state=prev_parent,
+                new_state=new_parent,
+                reason=f"Propagated from child subtopic '{child_node.title}'",
+                changed_by="system_high_conf",
+            )
+        )
+        _sync_topic_coverage(db, parent)
+
+
+def _upsert_section_concept_progress(
+    db: Session,
+    session: LectureSession,
+    node: ConceptNode,
+    score: float,
+    timestamp_sec: float,
+    transcript_segment_id: str | None,
+) -> None:
+    """Tracks independent per-section concept progress without mixing across sections."""
+    if not getattr(session, "section_id", None):
+        return
+    row = (
+        db.query(SectionConceptProgress)
+        .filter(
+            SectionConceptProgress.section_id == session.section_id,
+            SectionConceptProgress.concept_id == node.id,
+        )
+        .first()
+    )
+    if row is None:
+        row = SectionConceptProgress(
+            section_id=session.section_id,
+            subject_id=session.subject_id or node.subject_id,
+            concept_id=node.id,
+            coverage_state=node.coverage_state or "partial",
+            teaching_state=getattr(node, "teaching_state", "INTRODUCED") or "INTRODUCED",
+            confidence_score=score,
+            evidence_count=1,
+            evidence_timestamps=[
+                {
+                    "session_id": session.id,
+                    "timestamp_sec": timestamp_sec,
+                    "transcript_segment_id": transcript_segment_id,
+                    "confidence": score,
+                }
+            ],
+            last_session_id=session.id,
+            last_discussed_at=datetime.now(timezone.utc),
+        )
+        db.add(row)
+    else:
+        row.evidence_count = (row.evidence_count or 0) + 1
+        row.confidence_score = max(float(row.confidence_score or 0.0), score)
+        row.last_session_id = session.id
+        row.last_discussed_at = datetime.now(timezone.utc)
+        stamps = list(row.evidence_timestamps or [])
+        stamps.append(
+            {
+                "session_id": session.id,
+                "timestamp_sec": timestamp_sec,
+                "transcript_segment_id": transcript_segment_id,
+                "confidence": score,
+            }
+        )
+        row.evidence_timestamps = stamps[-25:]
+        if node.coverage_state in ("partial", "covered") and not (
+            row.coverage_state == "covered" and node.coverage_state == "partial"
+        ):
+            row.coverage_state = node.coverage_state
+            row.teaching_state = getattr(node, "teaching_state", row.teaching_state) or row.teaching_state
+
+
 def _evaluate_target_coverage_state(
     concept: ConceptNode,
     transcript_window: str,
@@ -119,20 +227,21 @@ def _evaluate_target_coverage_state(
 ) -> str:
     """
     Module D rule: A simple keyword mention must NOT mark a concept as covered.
-    - 'partial': First substantive contextual segment (>= 10 words).
-    - 'covered': Requires >= 2 distinct evidence segments OR >= 38 words of substantive
-      explanation with supporting textbook/contextual evidence (or teacher confirmation).
+    - 'pending': Short/uncertain mention without substantive explanation.
+    - 'partial': First substantive contextual segment (>= 12 words).
+    - 'covered': Requires >= 2 distinct evidence segments (>= 18 words) OR >= 40 words
+      of substantive explanation with supporting textbook evidence (or teacher confirmation).
     """
     word_count = len((transcript_window or "").split())
     next_evidence_count = (concept.evidence_count or 0) + 1
-    has_substantive_explanation = word_count >= 38 and len(rag_hits) >= 1
+    has_substantive_explanation = word_count >= 40 and len(rag_hits) >= 1
     if concept.coverage_state == "covered":
         return "covered"
-    if next_evidence_count >= 2 and word_count >= 16:
+    if next_evidence_count >= 2 and word_count >= 18:
         return "covered"
     if has_substantive_explanation:
         return "covered"
-    if word_count >= 10:
+    if word_count >= 12:
         return "partial"
     return concept.coverage_state or "pending"
 
@@ -156,7 +265,13 @@ def align_transcript_to_concept_graph(
     if not session.subject_id:
         return {"matched": False, "reason": "no_subject_selected", "alignments": [], "proposed_relationships": []}
 
-    nodes = (
+    approved_nodes = (
+        db.query(ConceptNode)
+        .filter(ConceptNode.subject_id == session.subject_id, ConceptNode.is_approved.is_(True))
+        .order_by(ConceptNode.order_index.asc())
+        .all()
+    )
+    nodes = approved_nodes or (
         db.query(ConceptNode)
         .filter(ConceptNode.subject_id == session.subject_id)
         .order_by(ConceptNode.order_index.asc())
@@ -165,24 +280,68 @@ def align_transcript_to_concept_graph(
     if not nodes:
         return {"matched": False, "reason": "no_concept_graph", "alignments": [], "proposed_relationships": []}
 
+    # During SYLLABUS_INTRODUCTION, the teacher is only listing upcoming unit topics.
+    # Never mark listed concepts as partial/covered or create unclassified suggestions.
+    if intent == "syllabus_introduction":
+        return {
+            "matched": False,
+            "is_syllabus_overview": True,
+            "coverage_locked": True,
+            "reason": "syllabus_introduction_overview",
+            "alignments": [],
+            "proposed_relationships": [],
+        }
+
+    # Stage 1: Context filtering by active session unit when available
+    candidate_nodes = [n for n in nodes if session.unit_id and n.unit_id == session.unit_id] or nodes
+
     rag_text = " ".join((h.get("heading", "") + " " + h.get("excerpt", "")) for h in rag_hits)
     texts_to_embed = [transcript_window] + [
-        f"{n.title}. {n.subtopic}. {n.description}. {' '.join(n.keywords or [])}" for n in nodes
+        f"{n.title}. {n.subtopic}. {n.description}. {' '.join(n.keywords or [])}" for n in candidate_nodes
     ]
     embeddings = hybrid_rag._embed_texts(texts_to_embed)
     t_vec = np.array(embeddings[0], dtype=np.float32)
 
     scored: list[tuple[ConceptNode, float]] = []
-    for node, emb in zip(nodes, embeddings[1:]):
+    for node, emb in zip(candidate_nodes, embeddings[1:]):
         c_vec = np.array(emb, dtype=np.float32)
         score = _score_concept_match(transcript_window, rag_text, node, t_vec, c_vec)
         scored.append((node, score))
+
+    # Fallback to full subject approved nodes only if active unit had zero viable match
+    if session.unit_id and candidate_nodes is not nodes and (not scored or max(s for _, s in scored) < 0.36):
+        other_nodes = [n for n in nodes if n.unit_id != session.unit_id]
+        if other_nodes:
+            other_embs = hybrid_rag._embed_texts(
+                [f"{n.title}. {n.subtopic}. {n.description}. {' '.join(n.keywords or [])}" for n in other_nodes]
+            )
+            for node, emb in zip(other_nodes, other_embs):
+                c_vec = np.array(emb, dtype=np.float32)
+                score = _score_concept_match(transcript_window, rag_text, node, t_vec, c_vec)
+                scored.append((node, score))
 
     scored.sort(key=lambda pair: pair[1], reverse=True)
     high_thresh = float(session.confidence_high_threshold or 0.78)
     med_thresh = float(session.confidence_medium_threshold or 0.52)
 
     top_candidates = [pair for pair in scored[:3] if pair[1] >= max(0.28, med_thresh - 0.15)]
+    if not top_candidates and len(transcript_window.split()) >= 12:
+        # Strict node creation policy: never create permanent nodes for out-of-graph speech;
+        # record a temporary suggestion for teacher review instead.
+        sug_title = " ".join(transcript_window.strip().split()[:6]).rstrip(".,;:")
+        if sug_title:
+            db.add(
+                UnclassifiedConceptSuggestion(
+                    session_id=session.id,
+                    subject_id=session.subject_id,
+                    title=sug_title[:240],
+                    reason="Spoken concept did not match any approved syllabus node with sufficient confidence.",
+                    transcript_excerpt=transcript_window[:400],
+                    timestamp_sec=timestamp_sec,
+                    status="pending",
+                )
+            )
+            db.commit()
     alignments_out: list[dict[str, Any]] = []
     proposed_relationships: list[dict[str, Any]] = []
     primary_concept: ConceptNode | None = None
@@ -282,6 +441,8 @@ def align_transcript_to_concept_graph(
                     )
                 )
             _sync_topic_coverage(db, node)
+            _propagate_parent_progress(db, node, session.id)
+            _upsert_section_concept_progress(db, session, node, score, timestamp_sec, transcript_segment_id)
 
             # Track LectureConceptMapping
             lcm = (

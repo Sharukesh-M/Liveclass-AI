@@ -1,0 +1,45 @@
+name: Build Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Windows NSIS installer (.exe)
+        working-directory: desktop
+        run: npm run package:win
+
+      - name: Compute SHA-256 checksum
+        shell: pwsh
+        run: |
+          Get-FileHash desktop\release\*.exe -Algorithm SHA256 | Format-List
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LIVECLASS-AI-Windows-Installer
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.blockmap

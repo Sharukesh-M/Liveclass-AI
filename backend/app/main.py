@@ -7,6 +7,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.audio_router import router as audio_router
+from app.api.classes_router import router as classes_router
 from app.api.dashboard_router import router as dashboard_router
 from app.api.documents_router import router as documents_router
 from app.api.lectures_router import router as lectures_router
@@ -61,6 +62,7 @@ app.add_middleware(
 )
 
 app.include_router(dashboard_router)
+app.include_router(classes_router)
 app.include_router(subjects_router)
 app.include_router(audio_router)
 app.include_router(lectures_router)

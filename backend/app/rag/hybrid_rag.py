@@ -215,12 +215,17 @@ class HybridRAGEngine:
         unit_id: str | None = None,
         chapter: str = "",
         top_k: int = 4,
+        topic_id: str | None = None,
+        subtopic_id: str | None = None,
     ) -> dict[str, Any]:
         cleaned_query = (query or "").strip()
         if not subject_id or not cleaned_query:
             return {"verified_found": False, "hits": [], "cached": False}
 
-        cache_key = f"rag:{subject_id}:{selected_textbook_id or ''}:{unit_id or ''}:{hashlib.sha1(cleaned_query.encode()).hexdigest()[:16]}"
+        cache_key = (
+            f"rag:{subject_id}:{selected_textbook_id or ''}:{unit_id or ''}:"
+            f"{topic_id or ''}:{subtopic_id or ''}:{hashlib.sha1(cleaned_query.encode()).hexdigest()[:16]}"
+        )
         cached = session_cache.get_json(cache_key)
         if cached is not None:
             cached["cached"] = True
@@ -293,6 +298,10 @@ class HybridRAGEngine:
                 boost += 0.15
             if unit_id and c.unit_id == unit_id:
                 boost += 0.08
+            if topic_id and getattr(c, "topic_id", None) == topic_id:
+                boost += 0.14
+            if subtopic_id and getattr(c, "subtopic_id", None) == subtopic_id:
+                boost += 0.18
             if chapter and c.chapter and chapter.lower() in c.chapter.lower():
                 boost += 0.08
 
@@ -326,8 +335,8 @@ class HybridRAGEngine:
         deduped: list[dict[str, Any]] = []
         seen_prefixes: set[str] = set()
         for hit in shortlist:
-            # Filter low-relevance noise so we never return unrelated citations
-            if hit.rerank_score < 0.12 and hit.bm25_score < 0.25 and hit.vector_score < 0.28:
+            # Filter low-relevance noise so we never return unrelated citations merely from unit proximity
+            if hit.final_score < 0.22 or (hit.rerank_score < 0.14 and hit.bm25_score < 0.22):
                 continue
             sig = hit.content[:120].lower()
             if sig in seen_prefixes:
